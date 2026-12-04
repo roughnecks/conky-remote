@@ -153,6 +153,7 @@ fun DashboardScreen(
     if (showThresholdDialog) {
         ThresholdsDialog(
             initialConfig = thresholdConfig,
+            profileName = activeProfile?.name,
             onDismiss = { showThresholdDialog = false },
             onSave = { newConfig ->
                 viewModel.updateThresholds(newConfig)

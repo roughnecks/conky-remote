@@ -52,19 +52,39 @@ interface ServerRepository {
     fun getMetricsFlow(profileId: String): Flow<SystemMetrics>
 
     /**
-     * Returns a Flow emitting the current system warning thresholds.
+     * Returns a Flow emitting real-time system metrics for all configured profiles concurrently.
+     */
+    fun getAllActiveMetricsFlow(): Flow<Map<String, SystemMetrics>>
+
+    /**
+     * Returns a Flow emitting the current system warning thresholds for the active profile.
      */
     fun getThresholdConfig(): Flow<ThresholdConfig>
 
     /**
-     * Updates the system warning thresholds.
+     * Returns a Flow emitting warning thresholds for a specific server profile ID.
+     */
+    fun getThresholdConfig(profileId: String): Flow<ThresholdConfig>
+
+    /**
+     * Updates the system warning thresholds for the active profile.
      */
     suspend fun updateThresholdConfig(config: ThresholdConfig)
 
     /**
-     * Disconnects the active persistent SSH session if any.
+     * Updates the system warning thresholds for a specific profile ID.
+     */
+    suspend fun updateThresholdConfig(profileId: String, config: ThresholdConfig)
+
+    /**
+     * Disconnects the persistent SSH session for the active profile.
      */
     fun disconnectActiveSession()
+
+    /**
+     * Disconnects the persistent SSH session for a specific profile ID.
+     */
+    fun disconnectSession(profileId: String)
 
     /**
      * Retrieves raw credentials (password or SSH private key) from secure storage for execution.

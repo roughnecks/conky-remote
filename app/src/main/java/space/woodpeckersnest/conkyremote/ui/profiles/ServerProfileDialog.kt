@@ -112,7 +112,8 @@ fun ServerProfileDialog(
                 username = username.trim(),
                 authType = authType,
                 passwordOrKey = passwordOrKey,
-                pollingIntervalSeconds = pollingVal!!
+                pollingIntervalSeconds = pollingVal!!,
+                thresholdConfig = initialProfile?.thresholdConfig ?: space.woodpeckersnest.conkyremote.data.model.ThresholdConfig()
             )
 
             if (onTestConnection != null) {

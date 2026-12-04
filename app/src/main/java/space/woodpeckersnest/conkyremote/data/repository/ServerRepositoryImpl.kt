@@ -12,14 +12,18 @@ import com.jcraft.jsch.JSch
 import com.jcraft.jsch.Session
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -123,11 +127,8 @@ class ServerRepositoryImpl(
     // Without a context (unit tests) there is nothing to load, so it starts as loaded.
     private val _isLoaded = MutableStateFlow(appContext == null)
 
-    @Volatile
-    private var activeSession: Session? = null
-
-    @Volatile
-    private var activeSessionProfileId: String? = null
+    // Multi-server SSH connection pool
+    private val activeSessions = ConcurrentHashMap<String, Session>()
 
     // History map for calculating network Rx/Tx deltas
     private val networkSamples = ConcurrentHashMap<String, NetworkSample>()
@@ -291,9 +292,7 @@ class ServerRepositoryImpl(
     }
 
     override suspend fun updateProfile(profile: ServerProfile) {
-        if (activeSessionProfileId == profile.id) {
-            disconnectActiveSession()
-        }
+        disconnectSession(profile.id)
         if (profile.passwordOrKey.isNotBlank() &&
             profile.passwordOrKey != SecureCredentialStorage.MASKED_CREDENTIAL &&
             profile.passwordOrKey != SecureCredentialStorage.MASKED_CREDENTIAL_ALT
@@ -318,9 +317,7 @@ class ServerRepositoryImpl(
     }
 
     override suspend fun deleteProfile(id: String) {
-        if (_activeProfileIdState.value == id || activeSessionProfileId == id) {
-            disconnectActiveSession()
-        }
+        disconnectSession(id)
         credentialStorage.deleteCredential(id)
         val current = _profilesState.value.toMutableList()
         val profileToDelete = current.firstOrNull { it.id == id }
@@ -342,9 +339,6 @@ class ServerRepositoryImpl(
     override fun getActiveProfileId(): Flow<String?> = _activeProfileIdState.asStateFlow().afterLoad()
 
     override suspend fun setActiveProfileId(id: String) {
-        if (_activeProfileIdState.value != id || activeSessionProfileId != id) {
-            disconnectActiveSession()
-        }
         _activeProfileIdState.value = id
         val profileName = _profilesState.value.firstOrNull { it.id == id }?.name
         val message = if (!profileName.isNullOrBlank()) {
@@ -377,31 +371,36 @@ class ServerRepositoryImpl(
     }
 
     /**
-     * Disconnects the active persistent SSH session, if any.
+     * Disconnects the persistent SSH session for a specific profile ID.
      */
     @Synchronized
-    override fun disconnectActiveSession() {
-        val prevProfileId = activeSessionProfileId
-        var wasConnected = false
-        try {
-            val session = activeSession
-            if (session?.isConnected == true) {
-                session.disconnect()
-                wasConnected = true
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Error disconnecting active SSH session: ${e.message}")
-        } finally {
-            if (wasConnected || prevProfileId != null) {
+    override fun disconnectSession(profileId: String) {
+        val session = activeSessions.remove(profileId)
+        if (session != null) {
+            try {
+                if (session.isConnected) {
+                    session.disconnect()
+                }
                 logRepository.logAsync(
                     LogLevel.INFO,
                     LogCategory.SSH,
                     "SSH session disconnected",
-                    "Active SSH session terminated for profile ID: ${prevProfileId ?: "unknown"}"
+                    "Active SSH session terminated for profile ID: $profileId"
                 )
+            } catch (e: Exception) {
+                Log.w(TAG, "Error disconnecting SSH session for profile $profileId: ${e.message}")
             }
-            activeSession = null
-            activeSessionProfileId = null
+        }
+    }
+
+    /**
+     * Disconnects the active persistent SSH session, if any.
+     */
+    @Synchronized
+    override fun disconnectActiveSession() {
+        val activeId = _activeProfileIdState.value
+        if (activeId != null) {
+            disconnectSession(activeId)
         }
     }
 
@@ -459,7 +458,7 @@ class ServerRepositoryImpl(
             }
         } catch (e: Exception) {
             Log.e(TAG, "Connection test failed for ${profile.host}:${profile.port}", e)
-            disconnectActiveSession()
+            disconnectSession(profile.id)
             val errorMsg = when {
                 e is java.net.UnknownHostException || e.message?.contains("unknown host", ignoreCase = true) == true ->
                     "Unknown host '${profile.host}'"
@@ -483,12 +482,12 @@ class ServerRepositoryImpl(
      */
     @Synchronized
     fun getOrConnectSession(profile: ServerProfile, passphrase: String? = null): Session {
-        val currentSession = activeSession
-        if (currentSession != null && currentSession.isConnected && activeSessionProfileId == profile.id) {
-            return currentSession
+        val existing = activeSessions[profile.id]
+        if (existing != null && existing.isConnected) {
+            return existing
         }
 
-        disconnectActiveSession()
+        disconnectSession(profile.id)
         setupBouncyCastle()
 
         val jsch = JSch()
@@ -552,12 +551,10 @@ class ServerRepositoryImpl(
         try {
             session.connect(timeoutMs)
             session.timeout = timeoutMs
-            val isReconnect = activeSessionProfileId == profile.id
-            val actionName = if (isReconnect) "reconnected" else "connected"
             logRepository.logAsync(
                 LogLevel.SUCCESS,
                 LogCategory.SSH,
-                "SSH session $actionName: ${profile.name}",
+                "SSH session connected: ${profile.name}",
                 "User: ${profile.username}, Host: ${profile.host}:${profile.port}"
             )
         } catch (e: Exception) {
@@ -573,8 +570,7 @@ class ServerRepositoryImpl(
             throw e
         }
 
-        activeSession = session
-        activeSessionProfileId = profile.id
+        activeSessions[profile.id] = session
         return session
     }
 
@@ -592,25 +588,66 @@ class ServerRepositoryImpl(
         }
     }.flowOn(Dispatchers.IO)
 
-    override fun getMetricsFlow(profileId: String): Flow<SystemMetrics> = flow {
-        val profile = getProfileById(profileId) ?: ServerProfile(
+    @OptIn(ExperimentalCoroutinesApi::class)
+    override fun getMetricsFlow(profileId: String): Flow<SystemMetrics> = getProfiles().flatMapLatest { profiles ->
+        val profile = profiles.firstOrNull { it.id == profileId } ?: ServerProfile(
             id = profileId,
             name = "Server $profileId",
             host = "demo"
         )
-        getMetricsFlow(profile).collect { emit(it) }
-    }
+        getMetricsFlow(profile)
+    }.flowOn(Dispatchers.IO)
 
-    override fun getThresholdConfig(): Flow<ThresholdConfig> = _thresholdState.asStateFlow()
+    @OptIn(ExperimentalCoroutinesApi::class)
+    override fun getAllActiveMetricsFlow(): Flow<Map<String, SystemMetrics>> = getProfiles()
+        .flatMapLatest { profiles ->
+            if (profiles.isEmpty()) {
+                flowOf(emptyMap())
+            } else {
+                combine(profiles.map { profile ->
+                    getMetricsFlow(profile).map { metrics -> profile.id to metrics }
+                }) { array ->
+                    array.toMap()
+                }
+            }
+        }.flowOn(Dispatchers.IO)
 
-    override suspend fun updateThresholdConfig(config: ThresholdConfig) {
-        saveThresholds(config)
+    override fun getThresholdConfig(): Flow<ThresholdConfig> = combine(
+        getActiveProfileId(),
+        getProfiles()
+    ) { activeId, profiles ->
+        profiles.firstOrNull { it.id == activeId }?.thresholdConfig ?: _thresholdState.value
+    }.afterLoad().flowOn(Dispatchers.IO)
+
+    override fun getThresholdConfig(profileId: String): Flow<ThresholdConfig> = getProfiles().map { profiles ->
+        profiles.firstOrNull { it.id == profileId }?.thresholdConfig ?: _thresholdState.value
+    }.afterLoad().flowOn(Dispatchers.IO)
+
+    override suspend fun updateThresholdConfig(profileId: String, config: ThresholdConfig) {
+        val currentProfiles = _profilesState.value.toMutableList()
+        val index = currentProfiles.indexOfFirst { it.id == profileId }
+        if (index >= 0) {
+            val updatedProfile = currentProfiles[index].copy(thresholdConfig = config)
+            currentProfiles[index] = updatedProfile
+            saveProfiles(currentProfiles)
+        } else {
+            saveThresholds(config)
+        }
         logRepository.logAsync(
             LogLevel.INFO,
             LogCategory.SYSTEM,
-            "Threshold configuration updated",
+            "Threshold configuration updated for profile ID: $profileId",
             "CPU: ${config.cpuWarningPercent}%, RAM: ${config.ramWarningPercent}%, Disk: ${config.diskWarningPercent}%"
         )
+    }
+
+    override suspend fun updateThresholdConfig(config: ThresholdConfig) {
+        val activeId = _activeProfileIdState.value ?: _profilesState.value.firstOrNull()?.id
+        if (activeId != null) {
+            updateThresholdConfig(activeId, config)
+        } else {
+            saveThresholds(config)
+        }
     }
 
     private fun fetchSshMetrics(profile: ServerProfile): SystemMetrics {

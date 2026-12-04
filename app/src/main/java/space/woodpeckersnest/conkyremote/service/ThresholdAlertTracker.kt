@@ -4,6 +4,7 @@ import space.woodpeckersnest.conkyremote.data.model.ServerProfile
 import space.woodpeckersnest.conkyremote.data.model.SystemMetrics
 import space.woodpeckersnest.conkyremote.data.model.ThresholdConfig
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 
 enum class MetricType {
@@ -19,52 +20,69 @@ data class AlertTrigger(
 )
 
 class ThresholdAlertTracker {
-    var cpuConsecutiveCount: Int = 0
-        private set
-    var isCpuAlertActive: Boolean = false
-        private set
-    var isRamAlertActive: Boolean = false
-        private set
-    var isDiskAlertActive: Boolean = false
-        private set
+    private data class ProfileTrackerState(
+        var cpuConsecutiveCount: Int = 0,
+        var isCpuAlertActive: Boolean = false,
+        var isRamAlertActive: Boolean = false,
+        var isDiskAlertActive: Boolean = false
+    )
 
-    private var lastProfileId: String? = null
+    private val profileStates = ConcurrentHashMap<String, ProfileTrackerState>()
+
+    fun getCpuConsecutiveCount(profileId: String): Int =
+        profileStates[profileId]?.cpuConsecutiveCount ?: 0
+
+    fun isCpuAlertActive(profileId: String): Boolean =
+        profileStates[profileId]?.isCpuAlertActive ?: false
+
+    fun isRamAlertActive(profileId: String): Boolean =
+        profileStates[profileId]?.isRamAlertActive ?: false
+
+    fun isDiskAlertActive(profileId: String): Boolean =
+        profileStates[profileId]?.isDiskAlertActive ?: false
+
+    val cpuConsecutiveCount: Int
+        get() = profileStates.values.firstOrNull()?.cpuConsecutiveCount ?: 0
+
+    val isCpuAlertActive: Boolean
+        get() = profileStates.values.any { it.isCpuAlertActive }
+
+    val isRamAlertActive: Boolean
+        get() = profileStates.values.any { it.isRamAlertActive }
+
+    val isDiskAlertActive: Boolean
+        get() = profileStates.values.any { it.isDiskAlertActive }
 
     fun reset() {
-        cpuConsecutiveCount = 0
-        isCpuAlertActive = false
-        isRamAlertActive = false
-        isDiskAlertActive = false
-        lastProfileId = null
+        profileStates.clear()
+    }
+
+    fun reset(profileId: String) {
+        profileStates.remove(profileId)
     }
 
     fun evaluate(
         profile: ServerProfile?,
         metrics: SystemMetrics?,
-        thresholdConfig: ThresholdConfig
+        thresholdConfig: ThresholdConfig = profile?.thresholdConfig ?: ThresholdConfig()
     ): List<AlertTrigger> {
         if (profile == null || metrics == null) {
-            reset()
             return emptyList()
         }
 
-        if (profile.id != lastProfileId) {
-            reset()
-            lastProfileId = profile.id
-        }
-
+        val state = profileStates.getOrPut(profile.id) { ProfileTrackerState() }
         val alerts = mutableListOf<AlertTrigger>()
         val serverName = profile.name
 
         // CPU Alert logic: triggers after 5 consecutive cycles
         if (metrics.cpuUsagePercent >= thresholdConfig.cpuWarningPercent) {
-            cpuConsecutiveCount++
-            if (cpuConsecutiveCount >= 5 && !isCpuAlertActive) {
-                isCpuAlertActive = true
+            state.cpuConsecutiveCount++
+            if (state.cpuConsecutiveCount >= 5 && !state.isCpuAlertActive) {
+                state.isCpuAlertActive = true
                 alerts.add(
                     AlertTrigger(
                         type = MetricType.CPU,
-                        title = formatAlertTitle("CPU", serverName),
+                        title = formatAlertTitle("High CPU", serverName),
                         message = formatCpuAlertText(
                             thresholdConfig.cpuWarningPercent,
                             metrics.cpuUsagePercent
@@ -73,18 +91,18 @@ class ThresholdAlertTracker {
                 )
             }
         } else {
-            cpuConsecutiveCount = 0
-            isCpuAlertActive = false
+            state.cpuConsecutiveCount = 0
+            state.isCpuAlertActive = false
         }
 
         // RAM Alert logic: triggers immediately
         if (metrics.ramUsagePercent >= thresholdConfig.ramWarningPercent) {
-            if (!isRamAlertActive) {
-                isRamAlertActive = true
+            if (!state.isRamAlertActive) {
+                state.isRamAlertActive = true
                 alerts.add(
                     AlertTrigger(
                         type = MetricType.RAM,
-                        title = formatAlertTitle("RAM", serverName),
+                        title = formatAlertTitle("High RAM", serverName),
                         message = formatRamAlertText(
                             metrics.ramUsagePercent,
                             metrics.ramUsedMb,
@@ -94,17 +112,17 @@ class ThresholdAlertTracker {
                 )
             }
         } else {
-            isRamAlertActive = false
+            state.isRamAlertActive = false
         }
 
         // Disk Alert logic: triggers immediately
         if (metrics.diskUsagePercent >= thresholdConfig.diskWarningPercent) {
-            if (!isDiskAlertActive) {
-                isDiskAlertActive = true
+            if (!state.isDiskAlertActive) {
+                state.isDiskAlertActive = true
                 alerts.add(
                     AlertTrigger(
                         type = MetricType.DISK,
-                        title = formatAlertTitle("Disk", serverName),
+                        title = formatAlertTitle("High Disk", serverName),
                         message = formatDiskAlertText(
                             metrics.diskUsagePercent,
                             metrics.diskUsedGb,
@@ -114,7 +132,7 @@ class ThresholdAlertTracker {
                 )
             }
         } else {
-            isDiskAlertActive = false
+            state.isDiskAlertActive = false
         }
 
         return alerts
@@ -122,7 +140,8 @@ class ThresholdAlertTracker {
 
     companion object {
         fun formatAlertTitle(metricName: String, serverName: String): String {
-            return "⚠️ $metricName Warning • $serverName"
+            val typeStr = if (metricName.startsWith("High ")) metricName else "High $metricName"
+            return "⚠️ $typeStr Warning • $serverName"
         }
 
         fun formatCpuAlertText(warningThreshold: Float, currentUsage: Float): String {

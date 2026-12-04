@@ -50,7 +50,7 @@ class DashboardViewModel(
     val systemMetrics: StateFlow<SystemMetrics?> = combine(activeProfile, refreshTrigger) { profile, _ -> profile }
         .flatMapLatest { profile ->
             if (profile != null) {
-                repository.getMetricsFlow(profile)
+                repository.getMetricsFlow(profile.id)
             } else {
                 flowOf(null)
             }

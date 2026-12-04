@@ -77,12 +77,14 @@ class DashboardViewModelTest {
 
     @Test
     fun testUpdateThresholds() = runTest(testDispatcher) {
+        backgroundScope.launch { viewModel.profiles.collect {} }
+        backgroundScope.launch { viewModel.activeProfile.collect {} }
         backgroundScope.launch { viewModel.thresholdConfig.collect {} }
 
         val newThresholds = ThresholdConfig(cpuWarningPercent = 90f, ramWarningPercent = 92f, diskWarningPercent = 95f)
         viewModel.updateThresholds(newThresholds)
 
-        val updated = viewModel.thresholdConfig.value
+        val updated = viewModel.thresholdConfig.first { it.cpuWarningPercent == 90f }
         assertEquals(90f, updated.cpuWarningPercent, 0.01f)
     }
 
@@ -134,6 +136,32 @@ class DashboardViewModelTest {
 
         val metrics = viewModel.systemMetrics.first { it != null }
         assertNotNull(metrics)
+    }
+
+    @Test
+    fun testPerProfileThresholdsInDashboardViewModel() = runTest(testDispatcher) {
+        val server2 = ServerProfile(
+            id = "server-2",
+            name = "Server 2",
+            host = "demo",
+            thresholdConfig = ThresholdConfig(cpuWarningPercent = 60f)
+        )
+        repository.addProfile(server2)
+
+        backgroundScope.launch { viewModel.profiles.collect {} }
+        backgroundScope.launch { viewModel.activeProfile.collect {} }
+        backgroundScope.launch { viewModel.thresholdConfig.collect {} }
+
+        // Switch to server 2
+        viewModel.selectProfile("server-2")
+        val config1 = viewModel.thresholdConfig.first { it.cpuWarningPercent == 60f }
+        assertEquals(60f, config1.cpuWarningPercent, 0.01f)
+
+        // Update threshold for active profile (server-2)
+        val updatedConfig = ThresholdConfig(cpuWarningPercent = 88f)
+        viewModel.updateThresholds(updatedConfig)
+        val config2 = viewModel.thresholdConfig.first { it.cpuWarningPercent == 88f }
+        assertEquals(88f, config2.cpuWarningPercent, 0.01f)
     }
 }
 

@@ -20,6 +20,7 @@ data class ServerProfile(
     val username: String = "root",
     val authType: AuthType = AuthType.PASSWORD,
     val passwordOrKey: String = "",
-    val pollingIntervalSeconds: Int = 2
+    val pollingIntervalSeconds: Int = 2,
+    val thresholdConfig: ThresholdConfig = ThresholdConfig()
 )
 

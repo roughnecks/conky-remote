@@ -12,6 +12,10 @@ A modern, highly efficient Material 3 Android application designed for real-time
 
 ## 🌟 Feature Highlights
 
+- 🚀 **Multi-Server SSH Connection Pool**: Instant 0ms profile switching on the dashboard with persistent concurrent SSH sessions across all configured servers.
+- 🌐 **Global Multi-Server Background Monitoring**: Foreground service continuously monitors all configured servers in parallel and displays aggregated status notifications.
+- 🎯 **Per-Profile Threshold Alerts**: Individual CPU, RAM, and Disk threshold configurations and high-importance warning notifications per server profile.
+
 - 📊 **Real-Time System Metrics**:
   - **CPU Usage**: Advanced `/proc/stat` delta calculation algorithm inspired by `btop` for precise usage percentage across single and multi-core systems.
   - **Memory & Swap**: Comprehensive RAM and SWAP consumption tracking with breakdown of total, used, free, and cached memory.
@@ -33,8 +37,8 @@ A modern, highly efficient Material 3 Android application designed for real-time
   - Protection for SSH private keys, passphrases, passwords, and custom port configurations.
 
 - 🔔 **Background Service & Threshold Alerts**:
-  - **Foreground Service**: Continuous status updates with persistent status bar notification during active monitoring.
-  - **Threshold Notifications**: High-importance notifications triggered when system thresholds are exceeded (e.g., CPU > 80% sustained across 5 consecutive ticks, RAM > 75%, Disk > 75%).
+  - **Foreground Service**: Continuous status updates with persistent status bar notification displaying active server stats and total monitored servers count.
+  - **Threshold Notifications**: High-importance notifications showing exact server names triggered when system thresholds are exceeded (e.g., CPU > 80% sustained across 5 consecutive ticks, RAM > 75%, Disk > 75%).
 
 - 📋 **Application Event Log Tab**:
   - Comprehensive, timestamped logging for SSH connection state changes, credential events, profile edits, and threshold alert triggers.
@@ -42,7 +46,7 @@ A modern, highly efficient Material 3 Android application designed for real-time
 
 - ⚙️ **Profile Management & JSON Import/Export**:
   - **Connection Validation**: Active pre-flight SSH verification before saving new host profiles.
-  - **Full CRUD Support**: Manage multiple remote host profiles easily.
+  - **Full CRUD Support**: Manage multiple remote host profiles easily with individual threshold configurations.
   - **Backup & Restore**: Portable JSON import and export functionality for quick deployment across devices.
 
 ---

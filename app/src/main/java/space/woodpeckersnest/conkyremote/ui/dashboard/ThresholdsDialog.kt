@@ -27,6 +27,7 @@ import space.woodpeckersnest.conkyremote.data.model.ThresholdConfig
 @Composable
 fun ThresholdsDialog(
     initialConfig: ThresholdConfig,
+    profileName: String? = null,
     onDismiss: () -> Unit,
     onSave: (ThresholdConfig) -> Unit
 ) {
@@ -34,12 +35,24 @@ fun ThresholdsDialog(
     var ramThreshold by remember { mutableFloatStateOf(initialConfig.ramWarningPercent) }
     var diskThreshold by remember { mutableFloatStateOf(initialConfig.diskWarningPercent) }
 
+    val titleText = if (!profileName.isNullOrBlank()) {
+        "Threshold Settings • $profileName"
+    } else {
+        "Threshold Warning Settings"
+    }
+
+    val descriptionText = if (!profileName.isNullOrBlank()) {
+        "Set system metric usage percentages for '$profileName' that trigger warning indicators on the dashboard and send Android notification alerts."
+    } else {
+        "Set system metric usage percentages that trigger warning indicators on the dashboard and send Android notification alerts."
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(24.dp),
         title = {
             Text(
-                text = "Threshold Warning Settings",
+                text = titleText,
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold
             )
@@ -51,7 +64,7 @@ fun ThresholdsDialog(
                     .padding(vertical = 8.dp)
             ) {
                 Text(
-                    text = "Set system metric usage percentages that trigger warning indicators on the dashboard and send Android notification alerts.",
+                    text = descriptionText,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -104,8 +117,8 @@ fun ThresholdsDialog(
                 OutlinedButton(
                     onClick = {
                         cpuThreshold = 80.0f
-                        ramThreshold = 85.0f
-                        diskThreshold = 90.0f
+                        ramThreshold = 75.0f
+                        diskThreshold = 75.0f
                     }
                 ) {
                     Text("Reset")

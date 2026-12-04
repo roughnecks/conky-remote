@@ -21,8 +21,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import space.woodpeckersnest.conkyremote.MainActivity
 import space.woodpeckersnest.conkyremote.R
@@ -76,6 +74,64 @@ class SystemMonitoringService : Service() {
                 action = ACTION_STOP_SERVICE
             }
             ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun formatNotificationInfo(
+            profiles: List<ServerProfile>,
+            activeProfileId: String?,
+            metricsMap: Map<String, SystemMetrics>
+        ): Triple<String, String, Boolean> {
+            if (profiles.isEmpty()) {
+                return Triple("Conky Remote", "No active server selected", false)
+            }
+
+            val serverCount = profiles.size
+            val activeProfile = profiles.firstOrNull { it.id == activeProfileId } ?: profiles.first()
+            val activeMetrics = metricsMap[activeProfile.id]
+
+            var anyWarning = false
+            val warningList = mutableListOf<String>()
+
+            profiles.forEach { profile ->
+                val m = metricsMap[profile.id]
+                if (m != null && m.isConnected) {
+                    val tc = profile.thresholdConfig
+                    if (m.cpuUsagePercent >= tc.cpuWarningPercent) {
+                        anyWarning = true
+                        warningList.add("High CPU")
+                    }
+                    if (m.ramUsagePercent >= tc.ramWarningPercent) {
+                        anyWarning = true
+                        warningList.add("High RAM")
+                    }
+                    if (m.diskUsagePercent >= tc.diskWarningPercent) {
+                        anyWarning = true
+                        warningList.add("High Disk")
+                    }
+                }
+            }
+
+            val serverCountText = if (serverCount == 1) "1 Server Monitored" else "$serverCount Servers Monitored"
+            val titlePrefix = if (anyWarning) "⚠️ " else ""
+            val title = "${titlePrefix}Conky Remote • $serverCountText"
+
+            val content = if (activeMetrics == null || !activeMetrics.isConnected) {
+                "Connecting to server..."
+            } else {
+                val cpuPct = activeMetrics.cpuUsagePercent.roundToInt()
+                val ramPct = activeMetrics.ramUsagePercent.roundToInt()
+                val diskPct = activeMetrics.diskUsagePercent.roundToInt()
+
+                val warningSuffix = if (warningList.isNotEmpty()) " [⚠️ ${warningList.distinct().joinToString(", ")}]" else ""
+
+                if (serverCount > 1) {
+                    "${activeProfile.name}: CPU $cpuPct% RAM $ramPct%$warningSuffix"
+                } else {
+                    "CPU: $cpuPct% | RAM: $ramPct% | Disk: $diskPct%$warningSuffix"
+                }
+            }
+
+            return Triple(title, content, anyWarning)
         }
 
         fun formatNotificationInfo(
@@ -205,54 +261,39 @@ class SystemMonitoringService : Service() {
         isMonitoringStarted = true
         _isServiceRunning.value = true
 
-        val activeProfileFlow = combine(
-            repository.getProfiles(),
-            repository.getActiveProfileId()
-        ) { profiles, activeId ->
-            profiles.firstOrNull { it.id == activeId } ?: profiles.firstOrNull()
-        }
-
-        val metricsFlow = activeProfileFlow.flatMapLatest { profile ->
-            if (profile != null) {
-                repository.getMetricsFlow(profile)
-            } else {
-                flowOf(null)
-            }
-        }
-
         serviceScope.launch {
             combine(
-                activeProfileFlow,
-                metricsFlow,
-                repository.getThresholdConfig()
-            ) { profile, metrics, thresholdConfig ->
-                Triple(profile, metrics, thresholdConfig)
-            }.collect { (profile, metrics, thresholdConfig) ->
-                updateNotification(profile, metrics, thresholdConfig)
-                val alerts = alertTracker.evaluate(profile, metrics, thresholdConfig)
-                alerts.forEach { alert ->
-                    sendAlertNotification(alert)
+                repository.getProfiles(),
+                repository.getActiveProfileId(),
+                repository.getAllActiveMetricsFlow()
+            ) { profiles, activeId, metricsMap ->
+                Triple(profiles, activeId, metricsMap)
+            }.collect { (profiles, activeId, metricsMap) ->
+                updateNotification(profiles, activeId, metricsMap)
+
+                profiles.forEach { profile ->
+                    val metrics = metricsMap[profile.id]
+                    val alerts = alertTracker.evaluate(profile, metrics, profile.thresholdConfig)
+                    alerts.forEach { alert ->
+                        sendAlertNotification(alert, profile.id)
+                    }
                 }
             }
         }
     }
 
     private fun updateNotification(
-        profile: ServerProfile?,
-        metrics: SystemMetrics?,
-        thresholdConfig: ThresholdConfig
+        profiles: List<ServerProfile>,
+        activeId: String?,
+        metricsMap: Map<String, SystemMetrics>
     ) {
-        val (title, content, hasWarning) = formatNotificationInfo(profile, metrics, thresholdConfig)
+        val (title, content, hasWarning) = formatNotificationInfo(profiles, activeId, metricsMap)
         val notification = buildNotification(title, content, hasWarning)
         notificationManager.notify(NOTIFICATION_ID, notification)
     }
 
-    private fun sendAlertNotification(alert: AlertTrigger) {
-        val notificationId = when (alert.type) {
-            MetricType.CPU -> NOTIFICATION_ID_CPU_ALERT
-            MetricType.RAM -> NOTIFICATION_ID_RAM_ALERT
-            MetricType.DISK -> NOTIFICATION_ID_DISK_ALERT
-        }
+    private fun sendAlertNotification(alert: AlertTrigger, profileId: String) {
+        val notificationId = getAlertNotificationId(alert.type, profileId)
 
         val notification = NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
@@ -273,6 +314,15 @@ class SystemMonitoringService : Service() {
             "Threshold alert: ${alert.title}",
             alert.message
         )
+    }
+
+    private fun getAlertNotificationId(alertType: MetricType, profileId: String): Int {
+        val base = when (alertType) {
+            MetricType.CPU -> 20000
+            MetricType.RAM -> 30000
+            MetricType.DISK -> 40000
+        }
+        return base + (profileId.hashCode() and 0x1FFF)
     }
 
     private fun buildNotification(title: String, contentText: String, hasWarning: Boolean) =

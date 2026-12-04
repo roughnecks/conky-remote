@@ -674,5 +674,67 @@ class ServerRepositoryTest {
         val base64 = java.util.Base64.getMimeEncoder(64, "\n".toByteArray()).encodeToString(fullBytes)
         return "-----BEGIN OPENSSH PRIVATE KEY-----\n$base64\n-----END OPENSSH PRIVATE KEY-----\n"
     }
+
+    @Test
+    fun testMultiServerSessionPoolingAndConcurrentMetrics() = runTest {
+        val p1 = ServerProfile(id = "multi-1", name = "Multi Server 1", host = "demo", pollingIntervalSeconds = 1)
+        val p2 = ServerProfile(id = "multi-2", name = "Multi Server 2", host = "demo", pollingIntervalSeconds = 1)
+
+        repository.addProfile(p1)
+        repository.addProfile(p2)
+
+        val metricsMap = repository.getAllActiveMetricsFlow().first { map -> map.containsKey("multi-1") && map.containsKey("multi-2") }
+
+        assertNotNull("Metrics for multi-1 should exist", metricsMap["multi-1"])
+        assertNotNull("Metrics for multi-2 should exist", metricsMap["multi-2"])
+        assertTrue("Metrics for multi-1 should be connected", metricsMap["multi-1"]?.isConnected == true)
+        assertTrue("Metrics for multi-2 should be connected", metricsMap["multi-2"]?.isConnected == true)
+    }
+
+    @Test
+    fun testPerProfileThresholdConfig() = runTest {
+        val profileA = ServerProfile(
+            id = "server-A",
+            name = "Server A",
+            host = "demo",
+            thresholdConfig = ThresholdConfig(cpuWarningPercent = 70.0f)
+        )
+        val profileB = ServerProfile(
+            id = "server-B",
+            name = "Server B",
+            host = "demo",
+            thresholdConfig = ThresholdConfig(cpuWarningPercent = 90.0f)
+        )
+
+        repository.addProfile(profileA)
+        repository.addProfile(profileB)
+
+        assertEquals(70.0f, repository.getProfileById("server-A")?.thresholdConfig?.cpuWarningPercent)
+        assertEquals(90.0f, repository.getProfileById("server-B")?.thresholdConfig?.cpuWarningPercent)
+
+        // Update threshold for profile A
+        val newConfigA = ThresholdConfig(cpuWarningPercent = 65.0f, ramWarningPercent = 80.0f)
+        repository.updateThresholdConfig("server-A", newConfigA)
+
+        assertEquals(65.0f, repository.getProfileById("server-A")?.thresholdConfig?.cpuWarningPercent)
+        // Profile B remains unchanged
+        assertEquals(90.0f, repository.getProfileById("server-B")?.thresholdConfig?.cpuWarningPercent)
+    }
+
+    @Test
+    fun testInstantProfileSwitching() = runTest {
+        val p1 = ServerProfile(id = "server-1", name = "Server 1", host = "demo")
+        val p2 = ServerProfile(id = "server-2", name = "Server 2", host = "demo")
+
+        repository.addProfile(p1)
+        repository.addProfile(p2)
+
+        repository.setActiveProfileId("server-1")
+        assertEquals("server-1", repository.getActiveProfileId().first())
+
+        // Switch to server-2 instantly
+        repository.setActiveProfileId("server-2")
+        assertEquals("server-2", repository.getActiveProfileId().first())
+    }
 }
 
