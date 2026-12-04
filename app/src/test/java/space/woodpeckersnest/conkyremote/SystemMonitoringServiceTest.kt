@@ -1,0 +1,294 @@
+package space.woodpeckersnest.conkyremote
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import space.woodpeckersnest.conkyremote.data.model.ServerProfile
+import space.woodpeckersnest.conkyremote.data.model.SystemMetrics
+import space.woodpeckersnest.conkyremote.data.model.ThresholdConfig
+import space.woodpeckersnest.conkyremote.service.MetricType
+import space.woodpeckersnest.conkyremote.service.SystemMonitoringService
+import space.woodpeckersnest.conkyremote.service.ThresholdAlertTracker
+
+class SystemMonitoringServiceTest {
+
+    @Test
+    fun testFormatNotificationInfoNoProfile() {
+        val (title, content, hasWarning) = SystemMonitoringService.formatNotificationInfo(
+            profile = null,
+            metrics = null,
+            thresholdConfig = ThresholdConfig()
+        )
+
+        assertEquals("Conky Remote", title)
+        assertEquals("No active server selected", content)
+        assertFalse(hasWarning)
+    }
+
+    @Test
+    fun testFormatNotificationInfoConnecting() {
+        val profile = ServerProfile(id = "server-1", name = "Prod Server", host = "10.0.0.1")
+        val (title, content, hasWarning) = SystemMonitoringService.formatNotificationInfo(
+            profile = profile,
+            metrics = null,
+            thresholdConfig = ThresholdConfig()
+        )
+
+        assertEquals("Conky Remote • Prod Server", title)
+        assertEquals("Connecting to server...", content)
+        assertFalse(hasWarning)
+    }
+
+    @Test
+    fun testFormatNotificationInfoNormalMetrics() {
+        val profile = ServerProfile(id = "server-1", name = "Prod Server", host = "10.0.0.1")
+        val metrics = SystemMetrics(
+            cpuUsagePercent = 12.4f,
+            ramTotalMb = 8192L,
+            ramUsedMb = 3686L,
+            diskTotalGb = 100.0,
+            diskUsedGb = 30.0
+        )
+        val thresholdConfig = ThresholdConfig(
+            cpuWarningPercent = 80.0f,
+            ramWarningPercent = 85.0f,
+            diskWarningPercent = 90.0f
+        )
+
+        val (title, content, hasWarning) = SystemMonitoringService.formatNotificationInfo(
+            profile = profile,
+            metrics = metrics,
+            thresholdConfig = thresholdConfig
+        )
+
+        assertEquals("Conky Remote • Prod Server", title)
+        assertEquals("CPU: 12% | RAM: 45% | Disk: 30%", content)
+        assertFalse(hasWarning)
+    }
+
+    @Test
+    fun testFormatNotificationInfoWithWarnings() {
+        val profile = ServerProfile(id = "server-1", name = "Prod Server", host = "10.0.0.1")
+        val metrics = SystemMetrics(
+            cpuUsagePercent = 88.0f,
+            ramTotalMb = 8192L,
+            ramUsedMb = 7500L,
+            diskTotalGb = 100.0,
+            diskUsedGb = 95.0
+        )
+        val thresholdConfig = ThresholdConfig(
+            cpuWarningPercent = 80.0f,
+            ramWarningPercent = 85.0f,
+            diskWarningPercent = 90.0f
+        )
+
+        val (title, content, hasWarning) = SystemMonitoringService.formatNotificationInfo(
+            profile = profile,
+            metrics = metrics,
+            thresholdConfig = thresholdConfig
+        )
+
+        assertEquals("⚠️ Conky Remote • Prod Server", title)
+        assertTrue(hasWarning)
+        assertTrue(content.contains("CPU: 88%"))
+        assertTrue(content.contains("RAM: 92%"))
+        assertTrue(content.contains("Disk: 95%"))
+        assertTrue(content.contains("[⚠️ High CPU, High RAM, High Disk]"))
+    }
+
+    @Test
+    fun testCpuAlertConsecutiveCyclesAndAntiSpam() {
+        val tracker = ThresholdAlertTracker()
+        val profile = ServerProfile(id = "server-1", name = "Prod Server", host = "10.0.0.1")
+        val thresholdConfig = ThresholdConfig(cpuWarningPercent = 80.0f)
+
+        val highCpuMetrics = SystemMetrics(
+            cpuUsagePercent = 86.0f,
+            ramTotalMb = 8192L,
+            ramUsedMb = 2000L,
+            diskTotalGb = 100.0,
+            diskUsedGb = 30.0
+        )
+
+        // Cycles 1 to 4: CPU >= 80%, count increments, no alert triggered yet
+        for (i in 1..4) {
+            val alerts = tracker.evaluate(profile, highCpuMetrics, thresholdConfig)
+            assertEquals(i, tracker.cpuConsecutiveCount)
+            assertFalse(tracker.isCpuAlertActive)
+            assertTrue(alerts.isEmpty())
+        }
+
+        // Cycle 5: 5th consecutive high CPU tick -> CPU alert triggers
+        val cycle5Alerts = tracker.evaluate(profile, highCpuMetrics, thresholdConfig)
+        assertEquals(5, tracker.cpuConsecutiveCount)
+        assertTrue(tracker.isCpuAlertActive)
+        assertEquals(1, cycle5Alerts.size)
+
+        val cpuAlert = cycle5Alerts[0]
+        assertEquals(MetricType.CPU, cpuAlert.type)
+        assertEquals("⚠️ CPU Warning • Prod Server", cpuAlert.title)
+        assertEquals(
+            "CPU usage has been above 80% for 5 consecutive checks (Currently 86%)",
+            cpuAlert.message
+        )
+
+        // Cycle 6: Anti-spam check - remains high, but NO duplicate alert fired
+        val cycle6Alerts = tracker.evaluate(profile, highCpuMetrics, thresholdConfig)
+        assertEquals(6, tracker.cpuConsecutiveCount)
+        assertTrue(tracker.isCpuAlertActive)
+        assertTrue(cycle6Alerts.isEmpty())
+
+        // Cycle 7: CPU drops below threshold -> counter resets to 0, alert state resets
+        val normalCpuMetrics = highCpuMetrics.copy(cpuUsagePercent = 50.0f)
+        val cycle7Alerts = tracker.evaluate(profile, normalCpuMetrics, thresholdConfig)
+        assertEquals(0, tracker.cpuConsecutiveCount)
+        assertFalse(tracker.isCpuAlertActive)
+        assertTrue(cycle7Alerts.isEmpty())
+    }
+
+    @Test
+    fun testCpuAlertResetsIfDroppedBefore5Cycles() {
+        val tracker = ThresholdAlertTracker()
+        val profile = ServerProfile(id = "server-1", name = "Prod Server", host = "10.0.0.1")
+        val thresholdConfig = ThresholdConfig(cpuWarningPercent = 80.0f)
+
+        val highCpu = SystemMetrics(cpuUsagePercent = 85.0f, ramTotalMb = 8192L, diskTotalGb = 100.0)
+        val normalCpu = SystemMetrics(cpuUsagePercent = 50.0f, ramTotalMb = 8192L, diskTotalGb = 100.0)
+
+        // 3 high CPU ticks
+        repeat(3) {
+            tracker.evaluate(profile, highCpu, thresholdConfig)
+        }
+        assertEquals(3, tracker.cpuConsecutiveCount)
+
+        // 1 normal CPU tick -> resets count
+        tracker.evaluate(profile, normalCpu, thresholdConfig)
+        assertEquals(0, tracker.cpuConsecutiveCount)
+
+        // 4 more high CPU ticks
+        for (i in 1..4) {
+            val alerts = tracker.evaluate(profile, highCpu, thresholdConfig)
+            assertEquals(i, tracker.cpuConsecutiveCount)
+            assertTrue(alerts.isEmpty())
+        }
+
+        // 5th tick after reset -> fires alert
+        val alerts = tracker.evaluate(profile, highCpu, thresholdConfig)
+        assertEquals(5, tracker.cpuConsecutiveCount)
+        assertEquals(1, alerts.size)
+        assertEquals(MetricType.CPU, alerts[0].type)
+    }
+
+    @Test
+    fun testRamAlertImmediateAndAntiSpam() {
+        val tracker = ThresholdAlertTracker()
+        val profile = ServerProfile(id = "server-1", name = "Prod Server", host = "10.0.0.1")
+        val thresholdConfig = ThresholdConfig(ramWarningPercent = 75.0f)
+
+        val highRamMetrics = SystemMetrics(
+            cpuUsagePercent = 10.0f,
+            ramTotalMb = 8192L,
+            ramUsedMb = 6390L, // 78% (6.24 GB -> 6.2 GB)
+            diskTotalGb = 100.0,
+            diskUsedGb = 30.0
+        )
+
+        // Tick 1: Immediately triggers RAM alert
+        val tick1Alerts = tracker.evaluate(profile, highRamMetrics, thresholdConfig)
+        assertTrue(tracker.isRamAlertActive)
+        assertEquals(1, tick1Alerts.size)
+
+        val ramAlert = tick1Alerts[0]
+        assertEquals(MetricType.RAM, ramAlert.type)
+        assertEquals("⚠️ RAM Warning • Prod Server", ramAlert.title)
+        assertEquals("RAM usage exceeded warning threshold: 78% (6.2/8.0 GB)", ramAlert.message)
+
+        // Tick 2: Anti-spam check - remains high, no new notification
+        val tick2Alerts = tracker.evaluate(profile, highRamMetrics, thresholdConfig)
+        assertTrue(tracker.isRamAlertActive)
+        assertTrue(tick2Alerts.isEmpty())
+
+        // Tick 3: Drop below threshold -> state resets
+        val normalRamMetrics = highRamMetrics.copy(ramUsedMb = 4000L)
+        val tick3Alerts = tracker.evaluate(profile, normalRamMetrics, thresholdConfig)
+        assertFalse(tracker.isRamAlertActive)
+        assertTrue(tick3Alerts.isEmpty())
+
+        // Tick 4: High RAM again -> triggers new alert
+        val tick4Alerts = tracker.evaluate(profile, highRamMetrics, thresholdConfig)
+        assertTrue(tracker.isRamAlertActive)
+        assertEquals(1, tick4Alerts.size)
+    }
+
+    @Test
+    fun testDiskAlertImmediateAndAntiSpam() {
+        val tracker = ThresholdAlertTracker()
+        val profile = ServerProfile(id = "server-1", name = "Prod Server", host = "10.0.0.1")
+        val thresholdConfig = ThresholdConfig(diskWarningPercent = 75.0f)
+
+        val highDiskMetrics = SystemMetrics(
+            cpuUsagePercent = 10.0f,
+            ramTotalMb = 8192L,
+            ramUsedMb = 2000L,
+            diskTotalGb = 100.0,
+            diskUsedGb = 82.0 // 82%
+        )
+
+        // Tick 1: Immediately triggers Disk alert
+        val tick1Alerts = tracker.evaluate(profile, highDiskMetrics, thresholdConfig)
+        assertTrue(tracker.isDiskAlertActive)
+        assertEquals(1, tick1Alerts.size)
+
+        val diskAlert = tick1Alerts[0]
+        assertEquals(MetricType.DISK, diskAlert.type)
+        assertEquals("⚠️ Disk Warning • Prod Server", diskAlert.title)
+        assertEquals("Disk usage exceeded warning threshold: 82% (82/100 GB)", diskAlert.message)
+
+        // Tick 2: Anti-spam check
+        val tick2Alerts = tracker.evaluate(profile, highDiskMetrics, thresholdConfig)
+        assertTrue(tracker.isDiskAlertActive)
+        assertTrue(tick2Alerts.isEmpty())
+
+        // Tick 3: Drop below threshold -> resets state
+        val normalDiskMetrics = highDiskMetrics.copy(diskUsedGb = 50.0)
+        val tick3Alerts = tracker.evaluate(profile, normalDiskMetrics, thresholdConfig)
+        assertFalse(tracker.isDiskAlertActive)
+        assertTrue(tick3Alerts.isEmpty())
+    }
+
+    @Test
+    fun testProfileSwitchResetsTrackerState() {
+        val tracker = ThresholdAlertTracker()
+        val profileA = ServerProfile(id = "server-A", name = "Server A", host = "10.0.0.1")
+        val profileB = ServerProfile(id = "server-B", name = "Server B", host = "10.0.0.2")
+        val thresholdConfig = ThresholdConfig(cpuWarningPercent = 80.0f)
+
+        val highCpu = SystemMetrics(cpuUsagePercent = 85.0f, ramTotalMb = 8192L, diskTotalGb = 100.0)
+
+        // 4 ticks on Server A
+        repeat(4) {
+            tracker.evaluate(profileA, highCpu, thresholdConfig)
+        }
+        assertEquals(4, tracker.cpuConsecutiveCount)
+
+        // Switch to Server B -> resets consecutive count and flags
+        tracker.evaluate(profileB, highCpu, thresholdConfig)
+        assertEquals(1, tracker.cpuConsecutiveCount)
+    }
+
+    @Test
+    fun testFormattingHelpers() {
+        val title = ThresholdAlertTracker.formatAlertTitle("CPU", "Test Server")
+        assertEquals("⚠️ CPU Warning • Test Server", title)
+
+        val cpuMsg = ThresholdAlertTracker.formatCpuAlertText(80.0f, 86.4f)
+        assertEquals("CPU usage has been above 80% for 5 consecutive checks (Currently 86%)", cpuMsg)
+
+        val ramMsg = ThresholdAlertTracker.formatRamAlertText(78.0f, 6390L, 8192L)
+        assertEquals("RAM usage exceeded warning threshold: 78% (6.2/8.0 GB)", ramMsg)
+
+        val diskMsg = ThresholdAlertTracker.formatDiskAlertText(82.0f, 82.0, 100.0)
+        assertEquals("Disk usage exceeded warning threshold: 82% (82/100 GB)", diskMsg)
+    }
+}

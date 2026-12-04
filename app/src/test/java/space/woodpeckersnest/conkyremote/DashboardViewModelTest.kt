@@ -1,0 +1,139 @@
+package space.woodpeckersnest.conkyremote
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import space.woodpeckersnest.conkyremote.data.model.ConnectionState
+import space.woodpeckersnest.conkyremote.data.model.ServerProfile
+import space.woodpeckersnest.conkyremote.data.model.ThresholdConfig
+import space.woodpeckersnest.conkyremote.data.repository.ServerRepository
+import space.woodpeckersnest.conkyremote.data.repository.ServerRepositoryImpl
+import space.woodpeckersnest.conkyremote.ui.viewmodel.DashboardViewModel
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class DashboardViewModelTest {
+
+    private val testDispatcher = UnconfinedTestDispatcher()
+    private lateinit var repository: ServerRepository
+    private lateinit var viewModel: DashboardViewModel
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(testDispatcher)
+        repository = ServerRepositoryImpl(context = null)
+        viewModel = DashboardViewModel(repository)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    @Test
+    fun testInitialProfilesAndActiveProfile() = runTest(testDispatcher) {
+        backgroundScope.launch { viewModel.profiles.collect {} }
+        backgroundScope.launch { viewModel.activeProfile.collect {} }
+
+        val profilesList = viewModel.profiles.value
+        assertEquals(1, profilesList.size)
+
+        val activeProfile = viewModel.activeProfile.value
+        assertNotNull(activeProfile)
+        assertEquals("demo-linux-1", activeProfile?.id)
+    }
+
+    @Test
+    fun testSelectProfileUpdatesActiveProfile() = runTest(testDispatcher) {
+        backgroundScope.launch { viewModel.profiles.collect {} }
+        backgroundScope.launch { viewModel.activeProfile.collect {} }
+
+        // Only one demo profile exists by default, so add a second one to switch to
+        repository.addProfile(
+            ServerProfile(
+                id = "test-server-2",
+                name = "Second Test Server",
+                host = "192.0.2.10"
+            )
+        )
+        viewModel.selectProfile("test-server-2")
+
+        val activeProfile = viewModel.activeProfile.value
+        assertEquals("test-server-2", activeProfile?.id)
+        assertEquals("Second Test Server", activeProfile?.name)
+    }
+
+    @Test
+    fun testUpdateThresholds() = runTest(testDispatcher) {
+        backgroundScope.launch { viewModel.thresholdConfig.collect {} }
+
+        val newThresholds = ThresholdConfig(cpuWarningPercent = 90f, ramWarningPercent = 92f, diskWarningPercent = 95f)
+        viewModel.updateThresholds(newThresholds)
+
+        val updated = viewModel.thresholdConfig.value
+        assertEquals(90f, updated.cpuWarningPercent, 0.01f)
+    }
+
+    @Test
+    fun testDemoProfileEmitsConnectedMetrics() = runTest(testDispatcher) {
+        backgroundScope.launch { viewModel.profiles.collect {} }
+        backgroundScope.launch { viewModel.activeProfile.collect {} }
+
+        val metrics = viewModel.systemMetrics.first { it != null && it.connectionState == ConnectionState.CONNECTED }
+        val nonNullMetrics = requireNotNull(metrics)
+        assertTrue("Demo profile metrics should be connected", nonNullMetrics.isConnected)
+        assertNull("Demo profile metrics error message should be null", nonNullMetrics.errorMessage)
+        assertTrue("CPU usage should be positive for demo host", nonNullMetrics.cpuUsagePercent > 0f)
+    }
+
+    @Test
+    fun testOfflineProfileEmitsDisconnectedErrorMetrics() = runTest(testDispatcher) {
+        val offlineProfile = ServerProfile(
+            id = "offline-server-1",
+            name = "Offline Server",
+            host = "192.0.2.1",
+            port = 22
+        )
+        repository.addProfile(offlineProfile)
+
+        backgroundScope.launch { viewModel.profiles.collect {} }
+        backgroundScope.launch { viewModel.activeProfile.collect {} }
+
+        viewModel.selectProfile("offline-server-1")
+
+        val metrics = viewModel.systemMetrics.first { it != null && it.connectionState != ConnectionState.CONNECTING }
+        val nonNullMetrics = requireNotNull(metrics)
+        assertFalse("Offline server should have isConnected = false", nonNullMetrics.isConnected)
+        assertNotNull("Offline server should have errorMessage", nonNullMetrics.errorMessage)
+        assertTrue(
+            "Error message should indicate inability to connect",
+            nonNullMetrics.errorMessage?.startsWith("Impossibile connettersi a 192.0.2.1:") == true
+        )
+        assertEquals("CPU percentage should be zero when offline", 0f, nonNullMetrics.cpuUsagePercent, 0.01f)
+        assertEquals("RAM total should be zero when offline", 0L, nonNullMetrics.ramTotalMb)
+    }
+
+    @Test
+    fun testRetryConnectionAction() = runTest(testDispatcher) {
+        backgroundScope.launch { viewModel.profiles.collect {} }
+        backgroundScope.launch { viewModel.activeProfile.collect {} }
+
+        viewModel.retryConnection()
+
+        val metrics = viewModel.systemMetrics.first { it != null }
+        assertNotNull(metrics)
+    }
+}
+
