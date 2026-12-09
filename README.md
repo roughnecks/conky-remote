@@ -8,6 +8,13 @@
 
 A modern, highly efficient Material 3 Android application designed for real-time remote Linux system statistics monitoring over SSH. Inspired by desktop status monitors such as **Conky** and Linux monitoring dashboards like **btop**, ConkyRemote provides sleek, responsive, and secure telemetry visualization directly on your mobile device.
 
+### 📱 Main Navigation Tabs
+The app is organized into four core navigation tabs:
+- 🎛️ **Dashboard**: Real-time system metrics, CPU core gauges, top processes, and 0ms profile switching.
+- ⚙️ **Profiles**: Connection management, active pre-flight SSH validation, threshold settings, and JSON backup/restore.
+- 📈 **CPU Graph**: Real-time CPU usage session recording, canvas-rendered line chart, and session statistics.
+- 📋 **Event Log**: Timestamped application log viewer with level filtering (INFO, WARN, ERROR) and clipboard export.
+
 ---
 
 ## 🌟 Feature Highlights
@@ -15,6 +22,14 @@ A modern, highly efficient Material 3 Android application designed for real-time
 - 🚀 **Multi-Server SSH Connection Pool**: Instant 0ms profile switching on the dashboard with persistent concurrent SSH sessions across all configured servers.
 - 🌐 **Global Multi-Server Background Monitoring**: Foreground service continuously monitors all configured servers in parallel and displays aggregated status notifications.
 - 🎯 **Per-Profile Threshold Alerts**: Individual CPU, RAM, and Disk threshold configurations and high-importance warning notifications per server profile.
+
+- 📈 **CPU Graph & Real-time Charting Tab**:
+  - **Manual Session Recording**: Manual start/stop session recording (1 server graph at a time).
+  - **Fixed Y-Axis Scale**: Fixed 0%–100% Y-axis scale with reference grid lines.
+  - **Elapsed Time X-Axis**: Dynamic timeline display (`0s` to `mm:ss`).
+  - **Canvas-Rendered Chart**: Smooth line chart with gradient fill rendered on a Compose Canvas.
+  - **Real-Time Session Statistics**: Live tracking of Average CPU Usage %, Max CPU Usage %, and Session Duration.
+  - **Clean In-Memory Reset**: Automatic reset of recorded points upon stopping recording or closing the app.
 
 - 📊 **Real-Time System Metrics**:
   - **CPU Usage**: Advanced `/proc/stat` delta calculation algorithm inspired by `btop` for precise usage percentage across single and multi-core systems.
