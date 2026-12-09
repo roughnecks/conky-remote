@@ -48,6 +48,9 @@ class AppViewModelFactory(
                 modelClass.isAssignableFrom(ProfilesViewModel::class.java) -> {
                     ProfilesViewModel(repository) as T
                 }
+                modelClass.isAssignableFrom(CpuGraphViewModel::class.java) -> {
+                    CpuGraphViewModel(repository) as T
+                }
                 modelClass.isAssignableFrom(LogsViewModel::class.java) -> {
                     LogsViewModel(logRepository) as T
                 }
