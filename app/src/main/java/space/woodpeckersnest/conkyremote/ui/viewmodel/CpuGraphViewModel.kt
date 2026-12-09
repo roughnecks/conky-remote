@@ -14,11 +14,16 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import space.woodpeckersnest.conkyremote.data.model.CpuDataPoint
+import space.woodpeckersnest.conkyremote.data.model.LogCategory
+import space.woodpeckersnest.conkyremote.data.model.LogLevel
 import space.woodpeckersnest.conkyremote.data.model.ServerProfile
+import space.woodpeckersnest.conkyremote.data.repository.AppLogRepository
 import space.woodpeckersnest.conkyremote.data.repository.ServerRepository
+import java.util.Locale
 
 class CpuGraphViewModel(
-    private val repository: ServerRepository
+    private val repository: ServerRepository,
+    private val logRepository: AppLogRepository
 ) : ViewModel() {
 
     companion object {
@@ -65,7 +70,9 @@ class CpuGraphViewModel(
 
     fun startRecording(profile: ServerProfile) {
         Log.d(TAG, "Starting CPU recording for server: ${profile.name} (${profile.id})")
-        stopRecordingWithoutResettingSelection()
+        if (_isRecording.value) {
+            stopRecording()
+        }
 
         _userSelectedProfile.value = profile
         _recordingProfile.value = profile
@@ -73,6 +80,13 @@ class CpuGraphViewModel(
         _recordingStartTime.value = startTime
         _dataPoints.value = emptyList()
         _isRecording.value = true
+
+        logRepository.logAsync(
+            level = LogLevel.INFO,
+            category = LogCategory.SYSTEM,
+            message = "CPU Graph recording started: '${profile.name}'",
+            details = "Profile ID: ${profile.id}"
+        )
 
         recordingJob = viewModelScope.launch {
             repository.getMetricsFlow(profile.id).collect { metrics ->
@@ -92,20 +106,40 @@ class CpuGraphViewModel(
 
     fun stopRecording() {
         Log.d(TAG, "Stopping CPU recording")
+        val currentProfile = _recordingProfile.value
+        val currentPoints = _dataPoints.value
+        val startTime = _recordingStartTime.value
+
+        val elapsedSeconds = if (startTime != null) {
+            maxOf(0L, (System.currentTimeMillis() - startTime) / 1000L)
+        } else 0L
+
+        val mins = elapsedSeconds / 60
+        val secs = elapsedSeconds % 60
+        val durationFormatted = String.format(Locale.US, "%02d:%02d", mins, secs)
+
+        val avgCpuVal = if (currentPoints.isEmpty()) 0.0 else currentPoints.map { it.cpuPercent }.average()
+        val maxCpuVal = if (currentPoints.isEmpty()) 0.0 else currentPoints.maxOf { it.cpuPercent }
+
+        val avgCpu = String.format(Locale.US, "%.1f", avgCpuVal)
+        val maxCpu = String.format(Locale.US, "%.1f", maxCpuVal)
+
+        val profileName = currentProfile?.name ?: ""
+        val details = "Duration: $durationFormatted • Recorded ${currentPoints.size} samples • Avg CPU: $avgCpu% • Max CPU: $maxCpu%"
+
+        logRepository.logAsync(
+            level = LogLevel.INFO,
+            category = LogCategory.SYSTEM,
+            message = "CPU Graph recording stopped: '$profileName'",
+            details = details
+        )
+
         recordingJob?.cancel()
         recordingJob = null
         _isRecording.value = false
         _recordingProfile.value = null
         _recordingStartTime.value = null
         _dataPoints.value = emptyList()
-    }
-
-    private fun stopRecordingWithoutResettingSelection() {
-        recordingJob?.cancel()
-        recordingJob = null
-        _isRecording.value = false
-        _recordingProfile.value = null
-        _recordingStartTime.value = null
     }
 
     fun clearChart() {

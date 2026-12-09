@@ -16,7 +16,11 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import space.woodpeckersnest.conkyremote.data.model.LogCategory
+import space.woodpeckersnest.conkyremote.data.model.LogLevel
 import space.woodpeckersnest.conkyremote.data.model.ServerProfile
+import space.woodpeckersnest.conkyremote.data.repository.AppLogRepository
+import space.woodpeckersnest.conkyremote.data.repository.AppLogRepositoryImpl
 import space.woodpeckersnest.conkyremote.data.repository.ServerRepository
 import space.woodpeckersnest.conkyremote.data.repository.ServerRepositoryImpl
 import space.woodpeckersnest.conkyremote.ui.viewmodel.CpuGraphViewModel
@@ -26,13 +30,15 @@ class CpuGraphViewModelTest {
 
     private val testDispatcher = UnconfinedTestDispatcher()
     private lateinit var repository: ServerRepository
+    private lateinit var logRepository: AppLogRepository
     private lateinit var viewModel: CpuGraphViewModel
 
     @Before
     fun setUp() {
         Dispatchers.setMain(testDispatcher)
         repository = ServerRepositoryImpl(context = null)
-        viewModel = CpuGraphViewModel(repository)
+        logRepository = AppLogRepositoryImpl.getInstanceForTest(testDispatcher)
+        viewModel = CpuGraphViewModel(repository, logRepository)
     }
 
     @After
@@ -148,5 +154,52 @@ class CpuGraphViewModelTest {
 
         viewModel.selectProfileForRecording(secondProfile)
         assertEquals(secondProfile, viewModel.selectedProfile.value)
+    }
+
+    @Test
+    fun testStartRecordingLogsEventToAppLogRepository() = runTest(testDispatcher) {
+        backgroundScope.launch { viewModel.profiles.collect {} }
+        backgroundScope.launch { viewModel.selectedProfile.collect {} }
+
+        val targetProfile = viewModel.profiles.value.first()
+        viewModel.startRecording(targetProfile)
+
+        val logs = logRepository.getLogs().first()
+        assertEquals(1, logs.size)
+        val logEntry = logs[0]
+        assertEquals(LogLevel.INFO, logEntry.level)
+        assertEquals(LogCategory.SYSTEM, logEntry.category)
+        assertEquals("CPU Graph recording started: '${targetProfile.name}'", logEntry.message)
+        assertEquals("Profile ID: ${targetProfile.id}", logEntry.details)
+    }
+
+    @Test
+    fun testStopRecordingLogsEventToAppLogRepository() = runTest(testDispatcher) {
+        backgroundScope.launch { viewModel.profiles.collect {} }
+        backgroundScope.launch { viewModel.selectedProfile.collect {} }
+        backgroundScope.launch { viewModel.dataPoints.collect {} }
+
+        val targetProfile = viewModel.profiles.value.first()
+        viewModel.startRecording(targetProfile)
+
+        viewModel.dataPoints.first { it.isNotEmpty() }
+
+        viewModel.stopRecording()
+
+        val logs = logRepository.getLogs().first()
+        assertEquals(2, logs.size)
+
+        val stopLog = logs[0]
+        assertEquals(LogLevel.INFO, stopLog.level)
+        assertEquals(LogCategory.SYSTEM, stopLog.category)
+        assertEquals("CPU Graph recording stopped: '${targetProfile.name}'", stopLog.message)
+        val details = stopLog.details
+        assertNotNull(details)
+        if (details != null) {
+            assertTrue(details.startsWith("Duration:"))
+            assertTrue(details.contains("Recorded "))
+            assertTrue(details.contains("Avg CPU:"))
+            assertTrue(details.contains("Max CPU:"))
+        }
     }
 }
