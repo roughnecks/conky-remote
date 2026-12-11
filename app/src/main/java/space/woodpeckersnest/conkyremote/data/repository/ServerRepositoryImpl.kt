@@ -780,7 +780,7 @@ class ServerRepositoryImpl(
         val (diskTotal, diskUsed) = if (sections.size > 2) parseDisk(sections[2]) else Pair(0.0, 0.0)
         val uptime = if (sections.size > 3) parseUptime(sections[3]) else 0L
         val (rxKbps, txKbps) = if (sections.size > 4) parseNetworkDev(sections[4], profile.id, nowMs) else Pair(0.0, 0.0)
-        val cpuPercent = if (sections.size > 5) parseCpuStat(sections[5], profile.id) else 0f
+        val cpuPercent = if (sections.size > 5) parseCpuStat(sections[5], profile.id, load1m) else 0f
         val cpuModel = if (sections.size > 6) parseCpuModelName(sections[6]) else ""
         val cpuCores = if (sections.size > 7) parseCpuCoresCount(sections[7]) else 0
         val (topCpuName, topCpuUser, topCpuPercent) = if (sections.size > 8) parseTopProcess(sections[8]) else Triple("", "", 0.0)
@@ -928,15 +928,15 @@ class ServerRepositoryImpl(
         return Pair(0.0, 0.0)
     }
 
-    private fun parseCpuStat(section: String, profileId: String): Float {
-        val statLine = section.lines().firstOrNull { line ->
-            val t = line.trim()
+    fun parseCpuStat(section: String, profileId: String, load1m: Double = 0.0): Float {
+        val statLine = section.lines().map { it.trim() }.firstOrNull { t ->
             t.startsWith("cpu ") || t.startsWith("cpu\t") || t == "cpu"
         } ?: section.trim()
 
-        if (statLine.startsWith("cpu")) {
-            val parts = statLine.trim().split("\\s+".toRegex())
-            if (parts.size >= 5) {
+        val trimmedStatLine = statLine.trim()
+        if (trimmedStatLine.startsWith("cpu")) {
+            val parts = trimmedStatLine.split("\\s+".toRegex())
+            if (parts.size >= 5 && parts[0] == "cpu") {
                 val user = parts.getOrNull(1)?.toLongOrNull() ?: 0L
                 val nice = parts.getOrNull(2)?.toLongOrNull() ?: 0L
                 val system = parts.getOrNull(3)?.toLongOrNull() ?: 0L
@@ -952,12 +952,16 @@ class ServerRepositoryImpl(
                 val last = cpuSamples[profileId]
                 cpuSamples[profileId] = CpuSample(total, idle)
 
-                if (last != null) {
+                if (last != null && last.totalTicks > 0) {
                     val deltaTotal = total - last.totalTicks
                     val deltaIdle = idle - last.idleTicks
                     if (deltaTotal > 0) {
-                        val usage = ((deltaTotal - deltaIdle).toDouble() * 100.0 / deltaTotal.toDouble()).toFloat()
-                        return max(0f, min(100f, usage))
+                        var usage = ((deltaTotal - deltaIdle).toDouble() * 100.0 / deltaTotal.toDouble()).toFloat()
+                        usage = max(0f, min(100f, usage))
+                        if (load1m < 0.01 && usage > 90f) {
+                            return 0f
+                        }
+                        return usage
                     } else {
                         return 0f
                     }
@@ -971,7 +975,11 @@ class ServerRepositoryImpl(
         if (idleMatch != null) {
             val idleVal = idleMatch.groupValues[1].toFloatOrNull()
             if (idleVal != null) {
-                return max(0f, min(100f, 100f - idleVal))
+                val usage = max(0f, min(100f, 100f - idleVal))
+                if (load1m < 0.01 && usage > 90f) {
+                    return 0f
+                }
+                return usage
             }
         }
 

@@ -5,6 +5,7 @@ import space.woodpeckersnest.conkyremote.data.model.SystemMetrics
 import space.woodpeckersnest.conkyremote.data.model.ThresholdConfig
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 enum class MetricType {
@@ -22,6 +23,8 @@ data class AlertTrigger(
 class ThresholdAlertTracker {
     private data class ProfileTrackerState(
         var cpuConsecutiveCount: Int = 0,
+        var ramConsecutiveCount: Int = 0,
+        var diskConsecutiveCount: Int = 0,
         var isCpuAlertActive: Boolean = false,
         var isRamAlertActive: Boolean = false,
         var isDiskAlertActive: Boolean = false
@@ -31,6 +34,12 @@ class ThresholdAlertTracker {
 
     fun getCpuConsecutiveCount(profileId: String): Int =
         profileStates[profileId]?.cpuConsecutiveCount ?: 0
+
+    fun getRamConsecutiveCount(profileId: String): Int =
+        profileStates[profileId]?.ramConsecutiveCount ?: 0
+
+    fun getDiskConsecutiveCount(profileId: String): Int =
+        profileStates[profileId]?.diskConsecutiveCount ?: 0
 
     fun isCpuAlertActive(profileId: String): Boolean =
         profileStates[profileId]?.isCpuAlertActive ?: false
@@ -43,6 +52,12 @@ class ThresholdAlertTracker {
 
     val cpuConsecutiveCount: Int
         get() = profileStates.values.firstOrNull()?.cpuConsecutiveCount ?: 0
+
+    val ramConsecutiveCount: Int
+        get() = profileStates.values.firstOrNull()?.ramConsecutiveCount ?: 0
+
+    val diskConsecutiveCount: Int
+        get() = profileStates.values.firstOrNull()?.diskConsecutiveCount ?: 0
 
     val isCpuAlertActive: Boolean
         get() = profileStates.values.any { it.isCpuAlertActive }
@@ -70,14 +85,15 @@ class ThresholdAlertTracker {
             return emptyList()
         }
 
+        val requiredTicks = max(1, 120 / max(1, profile.pollingIntervalSeconds))
         val state = profileStates.getOrPut(profile.id) { ProfileTrackerState() }
         val alerts = mutableListOf<AlertTrigger>()
         val serverName = profile.name
 
-        // CPU Alert logic: triggers after 5 consecutive cycles
+        // CPU Alert logic: triggers after requiredTicks consecutive cycles (at least 2 consecutive minutes)
         if (metrics.cpuUsagePercent >= thresholdConfig.cpuWarningPercent) {
             state.cpuConsecutiveCount++
-            if (state.cpuConsecutiveCount >= 5 && !state.isCpuAlertActive) {
+            if (state.cpuConsecutiveCount >= requiredTicks && !state.isCpuAlertActive) {
                 state.isCpuAlertActive = true
                 alerts.add(
                     AlertTrigger(
@@ -85,7 +101,8 @@ class ThresholdAlertTracker {
                         title = formatAlertTitle("High CPU", serverName),
                         message = formatCpuAlertText(
                             thresholdConfig.cpuWarningPercent,
-                            metrics.cpuUsagePercent
+                            metrics.cpuUsagePercent,
+                            requiredTicks
                         )
                     )
                 )
@@ -95,9 +112,10 @@ class ThresholdAlertTracker {
             state.isCpuAlertActive = false
         }
 
-        // RAM Alert logic: triggers immediately
+        // RAM Alert logic: triggers after requiredTicks consecutive cycles (at least 2 consecutive minutes)
         if (metrics.ramUsagePercent >= thresholdConfig.ramWarningPercent) {
-            if (!state.isRamAlertActive) {
+            state.ramConsecutiveCount++
+            if (state.ramConsecutiveCount >= requiredTicks && !state.isRamAlertActive) {
                 state.isRamAlertActive = true
                 alerts.add(
                     AlertTrigger(
@@ -112,12 +130,14 @@ class ThresholdAlertTracker {
                 )
             }
         } else {
+            state.ramConsecutiveCount = 0
             state.isRamAlertActive = false
         }
 
-        // Disk Alert logic: triggers immediately
+        // Disk Alert logic: triggers after requiredTicks consecutive cycles (at least 2 consecutive minutes)
         if (metrics.diskUsagePercent >= thresholdConfig.diskWarningPercent) {
-            if (!state.isDiskAlertActive) {
+            state.diskConsecutiveCount++
+            if (state.diskConsecutiveCount >= requiredTicks && !state.isDiskAlertActive) {
                 state.isDiskAlertActive = true
                 alerts.add(
                     AlertTrigger(
@@ -132,6 +152,7 @@ class ThresholdAlertTracker {
                 )
             }
         } else {
+            state.diskConsecutiveCount = 0
             state.isDiskAlertActive = false
         }
 
@@ -144,8 +165,8 @@ class ThresholdAlertTracker {
             return "⚠️ $typeStr Warning • $serverName"
         }
 
-        fun formatCpuAlertText(warningThreshold: Float, currentUsage: Float): String {
-            return "CPU usage has been above ${warningThreshold.roundToInt()}% for 5 consecutive checks (Currently ${currentUsage.roundToInt()}%)"
+        fun formatCpuAlertText(warningThreshold: Float, currentUsage: Float, consecutiveChecks: Int = 5): String {
+            return "CPU usage has been above ${warningThreshold.roundToInt()}% for $consecutiveChecks consecutive checks (Currently ${currentUsage.roundToInt()}%)"
         }
 
         fun formatRamAlertText(ramPercent: Float, ramUsedMb: Long, ramTotalMb: Long): String {

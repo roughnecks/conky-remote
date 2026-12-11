@@ -414,6 +414,52 @@ class ServerRepositoryTest {
     }
 
     @Test
+    fun testCpuStatInitialTickReturnsZeroPercent() {
+        val repoImpl = ServerRepositoryImpl(context = null)
+        val section = "cpu  12345 678 910 80000 500 100 200 0"
+        val cpuUsage = repoImpl.parseCpuStat(section, profileId = "initial-tick-test", load1m = 0.5)
+        assertEquals(0.0f, cpuUsage, 0.01f)
+    }
+
+    @Test
+    fun testCpuStatSafetyValidationWhenLoadAverageIsZero() {
+        val repoImpl = ServerRepositoryImpl(context = null)
+        val profileId = "zero-load-test"
+
+        // Tick 1: Baseline sample
+        val sample1 = "cpu  1000 0 500 10000 0 0 0 0"
+        repoImpl.parseCpuStat(sample1, profileId, load1m = 0.0)
+
+        // Tick 2: Delta total = 1000, Delta idle = 0 -> 100% CPU usage
+        // With load1m = 0.00 and calculated usage > 90%, safety validation overrides to 0.0f
+        val sample2 = "cpu  2000 0 500 10000 0 0 0 0"
+        val cpuUsageZeroLoad = repoImpl.parseCpuStat(sample2, profileId, load1m = 0.0)
+        assertEquals(0.0f, cpuUsageZeroLoad, 0.01f)
+
+        // Tick 3: With load1m = 0.50 (non-zero load), calculated usage returns normal delta usage
+        val sample3 = "cpu  3000 0 500 10000 0 0 0 0"
+        val cpuUsageNormalLoad = repoImpl.parseCpuStat(sample3, profileId, load1m = 0.50)
+        assertEquals(100.0f, cpuUsageNormalLoad, 0.01f)
+    }
+
+    @Test
+    fun testCpuStatDoubleSpaceLineParsing() {
+        val repoImpl = ServerRepositoryImpl(context = null)
+        val profileId = "double-space-test"
+
+        // Double space after cpu: "cpu  user nice system idle iowait irq softirq steal"
+        val line1 = "cpu  10000 100 2000 80000 500 100 200 0"
+        val line2 = "cpu  11000 100 2000 80900 600 100 200 0"
+
+        val usage1 = repoImpl.parseCpuStat(line1, profileId, load1m = 0.45)
+        assertEquals(0.0f, usage1, 0.01f) // First tick returns 0.0f
+
+        val usage2 = repoImpl.parseCpuStat(line2, profileId, load1m = 0.45)
+        // deltaTotal = 94900 - 92900 = 2000, deltaIdle = 81500 - 80500 = 1000 => 50%
+        assertEquals(50.0f, usage2, 0.1f)
+    }
+
+    @Test
     fun testCleanCpuModelName() {
         val repoImpl = ServerRepositoryImpl(context = null)
 
