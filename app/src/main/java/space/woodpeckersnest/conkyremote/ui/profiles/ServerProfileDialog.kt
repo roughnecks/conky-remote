@@ -23,6 +23,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -60,6 +61,7 @@ fun ServerProfileDialog(
     var authType by remember { mutableStateOf(initialProfile?.authType ?: AuthType.PASSWORD) }
     var passwordOrKey by remember { mutableStateOf(initialProfile?.passwordOrKey ?: "") }
     var pollingIntervalText by remember { mutableStateOf(initialProfile?.pollingIntervalSeconds?.toString() ?: "2") }
+    var enabled by remember { mutableStateOf(initialProfile?.enabled ?: true) }
 
     var isPasswordVisible by remember { mutableStateOf(false) }
     var isTesting by remember { mutableStateOf(false) }
@@ -113,7 +115,8 @@ fun ServerProfileDialog(
                 authType = authType,
                 passwordOrKey = passwordOrKey,
                 pollingIntervalSeconds = pollingVal!!,
-                thresholdConfig = initialProfile?.thresholdConfig ?: space.woodpeckersnest.conkyremote.data.model.ThresholdConfig()
+                thresholdConfig = initialProfile?.thresholdConfig ?: space.woodpeckersnest.conkyremote.data.model.ThresholdConfig(),
+                enabled = enabled
             )
 
             if (onTestConnection != null) {
@@ -299,6 +302,32 @@ fun ServerProfileDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                // Background Monitoring Toggle Switch
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Enable Background Monitoring for this Server",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Poll metrics and monitor thresholds for this server",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = enabled,
+                        onCheckedChange = { enabled = it }
+                    )
+                }
             }
         },
         confirmButton = {

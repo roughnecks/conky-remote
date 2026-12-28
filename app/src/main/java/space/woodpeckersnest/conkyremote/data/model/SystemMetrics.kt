@@ -16,6 +16,8 @@ enum class ConnectionState {
 data class SystemMetrics(
     val timestamp: Long = System.currentTimeMillis(),
     val cpuUsagePercent: Float = 0f,
+    // False while cpuUsagePercent is only a placeholder (connecting, error or no previous sample)
+    val hasCpuSample: Boolean = true,
     val cpuModelName: String = "",
     val cpuCoresCount: Int = 0,
     val ramTotalMb: Long = 0,

@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -103,6 +104,33 @@ class ProfilesViewModelTest {
         val result = viewModel.testConnection(invalidProfile)
         assertTrue("Invalid host connection test should fail", result.isFailure)
         assertNotNull(result.exceptionOrNull()?.message)
+    }
+
+    @Test
+    fun testToggleProfileEnabled() = runTest(testDispatcher) {
+        backgroundScope.launch { viewModel.profiles.collect {} }
+
+        val newProfile = ServerProfile(
+            id = "toggle-test-1",
+            name = "Toggle Test Server",
+            host = "10.0.0.60",
+            enabled = true
+        )
+
+        viewModel.addProfile(newProfile)
+
+        val profileBefore = viewModel.profiles.value.first { it.id == "toggle-test-1" }
+        assertTrue(profileBefore.enabled)
+
+        viewModel.toggleProfileEnabled(profileBefore)
+
+        val profileAfter = viewModel.profiles.value.first { it.id == "toggle-test-1" }
+        assertFalse(profileAfter.enabled)
+
+        viewModel.toggleProfileEnabled(profileAfter)
+
+        val profileReEnabled = viewModel.profiles.value.first { it.id == "toggle-test-1" }
+        assertTrue(profileReEnabled.enabled)
     }
 }
 

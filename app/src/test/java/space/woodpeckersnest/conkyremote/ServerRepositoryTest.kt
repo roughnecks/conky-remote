@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -245,7 +246,12 @@ class ServerRepositoryTest {
             ---
             16
             ---
-            mysqld root 42.5
+            SSHD 999
+            42 root
+            999 root
+            ===STAT===
+            42 1000 500 mysqld
+            999 100 600 sshd
             ---
             java www-data 18.2
         """.trimIndent()
@@ -264,10 +270,9 @@ class ServerRepositoryTest {
         assertEquals(123456L, metrics1.uptimeSeconds)
         assertEquals("Intel Core i7-10700K 3.8 GHz", metrics1.cpuModelName)
         assertEquals(16, metrics1.cpuCoresCount)
-        assertEquals(0.0f, metrics1.cpuUsagePercent, 0.01f)
-        assertEquals("mysqld", metrics1.topCpuProcessName)
-        assertEquals("root", metrics1.topCpuProcessUser)
-        assertEquals(42.5, metrics1.topCpuProcessPercent, 0.01)
+        // No previous sample yet: neither total CPU nor top process can be computed
+        assertEquals(false, metrics1.hasCpuSample)
+        assertEquals("", metrics1.topCpuProcessName)
         assertEquals("java", metrics1.topRamProcessName)
         assertEquals("www-data", metrics1.topRamProcessUser)
         assertEquals(18.2, metrics1.topRamProcessPercent, 0.01)
@@ -294,7 +299,12 @@ class ServerRepositoryTest {
             ---
             16
             ---
-            mysqld root 42.5
+            SSHD 999
+            42 root
+            999 root
+            ===STAT===
+            42 1850 500 mysqld
+            999 1100 600 sshd
             ---
             java www-data 18.2
         """.trimIndent()
@@ -414,32 +424,11 @@ class ServerRepositoryTest {
     }
 
     @Test
-    fun testCpuStatInitialTickReturnsZeroPercent() {
+    fun testCpuStatInitialTickReturnsNull() {
         val repoImpl = ServerRepositoryImpl(context = null)
         val section = "cpu  12345 678 910 80000 500 100 200 0"
-        val cpuUsage = repoImpl.parseCpuStat(section, profileId = "initial-tick-test", load1m = 0.5)
-        assertEquals(0.0f, cpuUsage, 0.01f)
-    }
-
-    @Test
-    fun testCpuStatSafetyValidationWhenLoadAverageIsZero() {
-        val repoImpl = ServerRepositoryImpl(context = null)
-        val profileId = "zero-load-test"
-
-        // Tick 1: Baseline sample
-        val sample1 = "cpu  1000 0 500 10000 0 0 0 0"
-        repoImpl.parseCpuStat(sample1, profileId, load1m = 0.0)
-
-        // Tick 2: Delta total = 1000, Delta idle = 0 -> 100% CPU usage
-        // With load1m = 0.00 and calculated usage > 90%, safety validation overrides to 0.0f
-        val sample2 = "cpu  2000 0 500 10000 0 0 0 0"
-        val cpuUsageZeroLoad = repoImpl.parseCpuStat(sample2, profileId, load1m = 0.0)
-        assertEquals(0.0f, cpuUsageZeroLoad, 0.01f)
-
-        // Tick 3: With load1m = 0.50 (non-zero load), calculated usage returns normal delta usage
-        val sample3 = "cpu  3000 0 500 10000 0 0 0 0"
-        val cpuUsageNormalLoad = repoImpl.parseCpuStat(sample3, profileId, load1m = 0.50)
-        assertEquals(100.0f, cpuUsageNormalLoad, 0.01f)
+        val cpuUsage = repoImpl.parseCpuStat(section, profileId = "initial-tick-test")
+        assertEquals(null, cpuUsage)
     }
 
     @Test
@@ -451,12 +440,12 @@ class ServerRepositoryTest {
         val line1 = "cpu  10000 100 2000 80000 500 100 200 0"
         val line2 = "cpu  11000 100 2000 80900 600 100 200 0"
 
-        val usage1 = repoImpl.parseCpuStat(line1, profileId, load1m = 0.45)
-        assertEquals(0.0f, usage1, 0.01f) // First tick returns 0.0f
+        val usage1 = repoImpl.parseCpuStat(line1, profileId)
+        assertEquals(null, usage1) // First tick has nothing to compare against
 
-        val usage2 = repoImpl.parseCpuStat(line2, profileId, load1m = 0.45)
+        val usage2 = repoImpl.parseCpuStat(line2, profileId)
         // deltaTotal = 94900 - 92900 = 2000, deltaIdle = 81500 - 80500 = 1000 => 50%
-        assertEquals(50.0f, usage2, 0.1f)
+        assertEquals(50.0f, usage2!!, 0.1f)
     }
 
     @Test
@@ -781,6 +770,81 @@ class ServerRepositoryTest {
         // Switch to server-2 instantly
         repository.setActiveProfileId("server-2")
         assertEquals("server-2", repository.getActiveProfileId().first())
+    }
+
+    @Test
+    fun testServerProfileEnabledDefaultTrue() {
+        val profile = ServerProfile(
+            id = "default-enabled-test",
+            name = "Default Enabled Server",
+            host = "10.0.0.1"
+        )
+        assertTrue("ServerProfile enabled should default to true", profile.enabled)
+    }
+
+    @Test
+    fun testDisablingProfileDisconnectsSessionAndStopsPolling() = runTest {
+        val profile = ServerProfile(
+            id = "disable-test-1",
+            name = "Disable Test Server",
+            host = "demo",
+            enabled = true
+        )
+        repository.addProfile(profile)
+
+        val fetchedBefore = repository.getProfileById("disable-test-1")
+        assertNotNull(fetchedBefore)
+        assertTrue(fetchedBefore!!.enabled)
+
+        // Disable profile
+        val disabledProfile = fetchedBefore.copy(enabled = false)
+        repository.updateProfile(disabledProfile)
+
+        val fetchedAfter = repository.getProfileById("disable-test-1")
+        assertNotNull(fetchedAfter)
+        assertFalse("Profile enabled should be false after update", fetchedAfter!!.enabled)
+
+        // Verify getMetricsFlow for disabled profile emits no metrics
+        val metricsList = repository.getMetricsFlow(disabledProfile)
+            .take(1)
+            .toList()
+        assertTrue("Metrics flow should be empty for disabled profile", metricsList.isEmpty())
+    }
+
+    @Test
+    fun testGetAllActiveMetricsFlowFiltersDisabledProfiles() = runTest {
+        val enabledProfile = ServerProfile(
+            id = "enabled-server-1",
+            name = "Enabled Server",
+            host = "demo",
+            enabled = true
+        )
+        val disabledProfile = ServerProfile(
+            id = "disabled-server-1",
+            name = "Disabled Server",
+            host = "demo",
+            enabled = false
+        )
+
+        repository.addProfile(enabledProfile)
+        repository.addProfile(disabledProfile)
+
+        val activeMetricsMap = repository.getAllActiveMetricsFlow().first { map ->
+            map.containsKey("enabled-server-1")
+        }
+
+        assertTrue("Active metrics map should contain enabled profile", activeMetricsMap.containsKey("enabled-server-1"))
+        assertFalse("Active metrics map should NOT contain disabled profile", activeMetricsMap.containsKey("disabled-server-1"))
+
+        // Now enable disabledProfile
+        repository.updateProfile(disabledProfile.copy(enabled = true))
+
+        val updatedMetricsMap = repository.getAllActiveMetricsFlow().first { map ->
+            map.containsKey("disabled-server-1")
+        }
+
+        assertTrue("Active metrics map should now contain enabled profile 1", updatedMetricsMap.containsKey("enabled-server-1"))
+        assertTrue("Active metrics map should now contain re-enabled profile 2", updatedMetricsMap.containsKey("disabled-server-1"))
     }
 }
 

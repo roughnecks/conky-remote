@@ -45,11 +45,14 @@ class DashboardViewModel(
         profileList.firstOrNull { it.id == activeId } ?: profileList.firstOrNull()
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
+    val allMetrics: StateFlow<Map<String, SystemMetrics>> = repository.getAllActiveMetricsFlow()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
     private val refreshTrigger = kotlinx.coroutines.flow.MutableStateFlow(0L)
 
     val systemMetrics: StateFlow<SystemMetrics?> = combine(activeProfile, refreshTrigger) { profile, _ -> profile }
         .flatMapLatest { profile ->
-            if (profile != null) {
+            if (profile != null && profile.enabled) {
                 repository.getMetricsFlow(profile.id)
             } else {
                 flowOf(null)

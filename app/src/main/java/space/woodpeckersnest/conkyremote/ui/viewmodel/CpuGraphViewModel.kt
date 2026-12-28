@@ -90,7 +90,8 @@ class CpuGraphViewModel(
 
         recordingJob = viewModelScope.launch {
             repository.getMetricsFlow(profile.id).collect { metrics ->
-                if (_isRecording.value) {
+                // Skip connecting/error placeholders: they are not real 0% readings
+                if (_isRecording.value && metrics.isConnected && metrics.hasCpuSample) {
                     val now = System.currentTimeMillis()
                     val elapsedSec = (now - startTime) / 1000L
                     val point = CpuDataPoint(

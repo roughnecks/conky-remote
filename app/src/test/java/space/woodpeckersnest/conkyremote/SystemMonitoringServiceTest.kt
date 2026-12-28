@@ -99,9 +99,9 @@ class SystemMonitoringServiceTest {
 
     @Test
     fun testFormatNotificationInfoMultiServer() {
-        val p1 = ServerProfile(id = "pandora", name = "Pandora", host = "10.0.0.1")
-        val p2 = ServerProfile(id = "zeus", name = "Zeus", host = "10.0.0.2")
-        val p3 = ServerProfile(id = "hermes", name = "Hermes", host = "10.0.0.3")
+        val p1 = ServerProfile(id = "pandora", name = "Pandora", host = "10.0.0.1", enabled = true)
+        val p2 = ServerProfile(id = "zeus", name = "Zeus", host = "10.0.0.2", enabled = true)
+        val p3 = ServerProfile(id = "hermes", name = "Hermes", host = "10.0.0.3", enabled = true)
 
         val m1 = SystemMetrics(cpuUsagePercent = 12.0f, ramTotalMb = 8192L, ramUsedMb = 3686L, diskTotalGb = 100.0, diskUsedGb = 30.0)
         val m2 = SystemMetrics(cpuUsagePercent = 25.0f, ramTotalMb = 16384L, ramUsedMb = 4000L, diskTotalGb = 200.0, diskUsedGb = 50.0)
@@ -115,7 +115,29 @@ class SystemMonitoringServiceTest {
             metricsMap = metricsMap
         )
 
-        assertEquals("Conky Remote • 3 Servers Monitored", title)
+        assertEquals("Conky Remote • 3 Enabled Server(s) Monitored", title)
+        assertEquals("Pandora: CPU 12% RAM 45%", content)
+        assertFalse(hasWarning)
+    }
+
+    @Test
+    fun testFormatNotificationInfoFiltersDisabledProfiles() {
+        val p1 = ServerProfile(id = "pandora", name = "Pandora", host = "10.0.0.1", enabled = true)
+        val p2 = ServerProfile(id = "zeus", name = "Zeus", host = "10.0.0.2", enabled = false)
+        val p3 = ServerProfile(id = "hermes", name = "Hermes", host = "10.0.0.3", enabled = true)
+
+        val m1 = SystemMetrics(cpuUsagePercent = 12.0f, ramTotalMb = 8192L, ramUsedMb = 3686L, diskTotalGb = 100.0, diskUsedGb = 30.0)
+
+        val profiles = listOf(p1, p2, p3)
+        val metricsMap = mapOf("pandora" to m1)
+
+        val (title, content, hasWarning) = SystemMonitoringService.formatNotificationInfo(
+            profiles = profiles,
+            activeProfileId = "pandora",
+            metricsMap = metricsMap
+        )
+
+        assertEquals("Conky Remote • 2 Enabled Server(s) Monitored", title)
         assertEquals("Pandora: CPU 12% RAM 45%", content)
         assertFalse(hasWarning)
     }

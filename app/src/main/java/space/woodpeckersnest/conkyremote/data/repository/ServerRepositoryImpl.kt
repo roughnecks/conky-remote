@@ -17,15 +17,18 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -136,6 +139,12 @@ class ServerRepositoryImpl(
     // History map for calculating CPU stat deltas
     private val cpuSamples = ConcurrentHashMap<String, CpuSample>()
 
+    // Previous per-process CPU ticks, used to find the top CPU process between two polls
+    private val processSamples = ConcurrentHashMap<String, ProcessSample>()
+
+    // One shared polling flow per server, so that every collector reads the same samples
+    private val sharedMetricsFlows = HashMap<ServerProfile, Flow<SystemMetrics>>()
+
     // State map for generating mock fallback metrics smoothly
     private val mockStates = ConcurrentHashMap<String, MockState>()
 
@@ -148,6 +157,17 @@ class ServerRepositoryImpl(
     private data class CpuSample(
         val totalTicks: Long,
         val idleTicks: Long
+    )
+
+    // A PID can be reused, so the start time is needed to identify a process
+    private data class ProcessKey(
+        val pid: Int,
+        val startTime: Long
+    )
+
+    private data class ProcessSample(
+        val totalTicks: Long,
+        val processTicks: Map<ProcessKey, Long>
     )
 
     private data class MockState(
@@ -574,7 +594,32 @@ class ServerRepositoryImpl(
         return session
     }
 
-    override fun getMetricsFlow(profile: ServerProfile): Flow<SystemMetrics> = flow {
+    override fun getMetricsFlow(profile: ServerProfile): Flow<SystemMetrics> {
+        if (!profile.enabled) {
+            return emptyFlow()
+        }
+        // Name and thresholds do not affect polling, so changing them must not restart it
+        val key = profile.copy(name = "", thresholdConfig = ThresholdConfig())
+        return synchronized(sharedMetricsFlows) {
+            sharedMetricsFlows.getOrPut(key) {
+                pollMetrics(profile).shareIn(
+                    scope = scope,
+                    started = SharingStarted.WhileSubscribed(
+                        stopTimeoutMillis = 1000L,
+                        replayExpirationMillis = 0L
+                    ),
+                    replay = 1
+                )
+            }
+        }
+    }
+
+    private fun pollMetrics(profile: ServerProfile): Flow<SystemMetrics> = flow {
+        // Samples left over from a previous polling run are too old to compare against
+        cpuSamples.remove(profile.id)
+        processSamples.remove(profile.id)
+        networkSamples.remove(profile.id)
+
         val isDemoHost = profile.host.trim().equals("demo", ignoreCase = true)
 
         if (!isDemoHost) {
@@ -582,7 +627,13 @@ class ServerRepositoryImpl(
         }
 
         while (true) {
-            emit(fetchSshMetrics(profile))
+            var metrics = fetchSshMetrics(profile)
+            // CPU usage is a difference between two samples: right after the first one, take a second
+            if (metrics.isConnected && !metrics.hasCpuSample) {
+                delay(1000L)
+                metrics = fetchSshMetrics(profile)
+            }
+            emit(metrics)
             val intervalMs = max(profile.pollingIntervalSeconds, 1) * 1000L
             delay(intervalMs)
         }
@@ -595,16 +646,21 @@ class ServerRepositoryImpl(
             name = "Server $profileId",
             host = "demo"
         )
-        getMetricsFlow(profile)
+        if (!profile.enabled) {
+            flowOf()
+        } else {
+            getMetricsFlow(profile)
+        }
     }.flowOn(Dispatchers.IO)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     override fun getAllActiveMetricsFlow(): Flow<Map<String, SystemMetrics>> = getProfiles()
         .flatMapLatest { profiles ->
-            if (profiles.isEmpty()) {
+            val enabledProfiles = profiles.filter { it.enabled }
+            if (enabledProfiles.isEmpty()) {
                 flowOf(emptyMap())
             } else {
-                combine(profiles.map { profile ->
+                combine(enabledProfiles.map { profile ->
                     getMetricsFlow(profile).map { metrics -> profile.id to metrics }
                 }) { array ->
                     array.toMap()
@@ -681,6 +737,7 @@ class ServerRepositoryImpl(
     private fun createConnectingMetrics(profile: ServerProfile): SystemMetrics {
         return SystemMetrics(
             timestamp = System.currentTimeMillis(),
+            hasCpuSample = false,
             connectionState = ConnectionState.CONNECTING,
             errorMessage = null
         )
@@ -690,6 +747,7 @@ class ServerRepositoryImpl(
         return SystemMetrics(
             timestamp = System.currentTimeMillis(),
             cpuUsagePercent = 0f,
+            hasCpuSample = false,
             cpuModelName = "",
             cpuCoresCount = 0,
             ramTotalMb = 0,
@@ -716,7 +774,7 @@ class ServerRepositoryImpl(
         val session = try {
             getOrConnectSession(profile)
         } catch (e: Exception) {
-            disconnectActiveSession()
+            disconnectSession(profile.id)
             throw e
         }
 
@@ -724,7 +782,7 @@ class ServerRepositoryImpl(
             executeCommandOnSession(session)
         } catch (e: Exception) {
             Log.w(TAG, "SSH command execution failed on persistent session for ${profile.id}, attempting reconnect once: ${e.message}")
-            disconnectActiveSession()
+            disconnectSession(profile.id)
             val reconnectedSession = getOrConnectSession(profile)
             executeCommandOnSession(reconnectedSession)
         }
@@ -737,7 +795,7 @@ class ServerRepositoryImpl(
         val timeoutMs = 5000
         try {
             channel = session.openChannel("exec") as ChannelExec
-            val command = "cat /proc/loadavg && echo \"---\" && free -m && echo \"---\" && df -BG / | tail -n 1 && echo \"---\" && cat /proc/uptime && echo \"---\" && cat /proc/net/dev && echo \"---\" && cat /proc/stat | head -n 1 && echo \"---\" && (grep -m1 \"model name\" /proc/cpuinfo | cut -d: -f2 || grep -m1 \"Hardware\" /proc/cpuinfo | cut -d: -f2 || echo \"CPU\") && echo \"===FREQ===\" && (grep -m1 \"cpu MHz\" /proc/cpuinfo | cut -d: -f2 || cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null || cat /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq 2>/dev/null || echo \"\") && echo \"---\" && nproc && echo \"---\" && (ps -eo comm,user,%cpu --sort=-%cpu | head -n 10 || echo \"N/A N/A 0\") && echo \"---\" && (ps -eo comm,user,%mem --sort=-%mem | head -n 10 || echo \"N/A N/A 0\")"
+            val command = "cat /proc/loadavg && echo \"---\" && free -m && echo \"---\" && df -BG / | tail -n 1 && echo \"---\" && cat /proc/uptime && echo \"---\" && cat /proc/net/dev && echo \"---\" && cat /proc/stat | head -n 1 && echo \"---\" && (grep -m1 \"model name\" /proc/cpuinfo | cut -d: -f2 || grep -m1 \"Hardware\" /proc/cpuinfo | cut -d: -f2 || echo \"CPU\") && echo \"===FREQ===\" && (grep -m1 \"cpu MHz\" /proc/cpuinfo | cut -d: -f2 || cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null || cat /sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq 2>/dev/null || echo \"\") && echo \"---\" && nproc && echo \"---\" && (echo \"SSHD \$PPID\"; ps -eo pid=,user:32=; echo \"===STAT===\"; cat /proc/[0-9]*/stat 2>/dev/null | awk '{ o = index(\$0, \"(\"); if (o == 0) next; rest = \$0; sub(/^.*\\) /, \"\", rest); name = substr(\$0, o + 1, length(\$0) - o - length(rest) - 2); split(rest, f, \" \"); ticks = f[12] + f[13]; if (ticks > 0) printf \"%s %.0f %s %s\\n\", \$1, ticks, f[20], name }'; true) && echo \"---\" && (ps -eo comm,user,%mem --sort=-%mem | head -n 10 || echo \"N/A N/A 0\")"
             channel.setCommand(command)
 
             val outputStream = ByteArrayOutputStream()
@@ -780,15 +838,17 @@ class ServerRepositoryImpl(
         val (diskTotal, diskUsed) = if (sections.size > 2) parseDisk(sections[2]) else Pair(0.0, 0.0)
         val uptime = if (sections.size > 3) parseUptime(sections[3]) else 0L
         val (rxKbps, txKbps) = if (sections.size > 4) parseNetworkDev(sections[4], profile.id, nowMs) else Pair(0.0, 0.0)
-        val cpuPercent = if (sections.size > 5) parseCpuStat(sections[5], profile.id, load1m) else 0f
+        val cpuPercent = if (sections.size > 5) parseCpuStat(sections[5], profile.id) else null
         val cpuModel = if (sections.size > 6) parseCpuModelName(sections[6]) else ""
         val cpuCores = if (sections.size > 7) parseCpuCoresCount(sections[7]) else 0
-        val (topCpuName, topCpuUser, topCpuPercent) = if (sections.size > 8) parseTopProcess(sections[8]) else Triple("", "", 0.0)
+        val totalTicks = cpuSamples[profile.id]?.totalTicks ?: 0L
+        val (topCpuName, topCpuUser, topCpuPercent) = if (sections.size > 8) parseTopCpuProcess(sections[8], profile.id, totalTicks) else Triple("", "", 0.0)
         val (topRamName, topRamUser, topRamPercent) = if (sections.size > 9) parseTopProcess(sections[9]) else Triple("", "", 0.0)
 
         return SystemMetrics(
             timestamp = nowMs,
-            cpuUsagePercent = cpuPercent,
+            cpuUsagePercent = cpuPercent ?: 0f,
+            hasCpuSample = cpuPercent != null,
             cpuModelName = cpuModel,
             cpuCoresCount = cpuCores,
             ramTotalMb = ramTotal,
@@ -928,7 +988,67 @@ class ServerRepositoryImpl(
         return Pair(0.0, 0.0)
     }
 
-    fun parseCpuStat(section: String, profileId: String, load1m: Double = 0.0): Float {
+    /**
+     * Returns the process which used the most CPU since the previous poll, as a percentage of the
+     * whole machine (same scale as the total CPU usage). The SSH daemon serving this app is skipped;
+     * the other monitoring commands are new at every poll, so they are never compared.
+     */
+    fun parseTopCpuProcess(section: String, profileId: String, totalTicks: Long): Triple<String, String, Double> {
+        val none = Triple("", "", 0.0)
+        val lines = section.lines().map { it.trim() }
+        val separator = lines.indexOf("===STAT===")
+        if (separator < 0) return none
+
+        val whitespace = "\\s+".toRegex()
+        val header = lines.subList(0, separator)
+        val sshdPid = header.firstOrNull { it.startsWith("SSHD ") }?.substringAfter(' ')?.trim()?.toIntOrNull()
+        val users = HashMap<Int, String>()
+        for (line in header) {
+            val parts = line.split(whitespace, limit = 2)
+            val pid = parts[0].toIntOrNull() ?: continue
+            if (parts.size == 2) users[pid] = parts[1]
+        }
+
+        val ticks = HashMap<ProcessKey, Long>()
+        val names = HashMap<ProcessKey, String>()
+        for (line in lines.subList(separator + 1, lines.size)) {
+            // Format: pid ticks starttime name (the name may contain spaces)
+            val parts = line.split(whitespace, limit = 4)
+            if (parts.size < 4) continue
+            val pid = parts[0].toIntOrNull() ?: continue
+            val used = parts[1].toLongOrNull() ?: continue
+            val startTime = parts[2].toLongOrNull() ?: continue
+            val key = ProcessKey(pid, startTime)
+            ticks[key] = used
+            names[key] = parts[3]
+        }
+
+        val last = processSamples[profileId]
+        processSamples[profileId] = ProcessSample(totalTicks, ticks)
+        if (last == null) return none
+        val deltaTotal = totalTicks - last.totalTicks
+        if (deltaTotal <= 0) return none
+
+        var topKey: ProcessKey? = null
+        var topDelta = 0L
+        for ((key, current) in ticks) {
+            if (key.pid == sshdPid) continue
+            val previous = last.processTicks[key] ?: continue
+            if (current - previous > topDelta) {
+                topDelta = current - previous
+                topKey = key
+            }
+        }
+
+        val top = topKey ?: return none
+        val percent = min(100.0, topDelta * 100.0 / deltaTotal)
+        return Triple(names[top] ?: "", users[top.pid] ?: "", percent)
+    }
+
+    /**
+     * Returns null when usage cannot be computed yet (no previous sample or unreadable input).
+     */
+    fun parseCpuStat(section: String, profileId: String): Float? {
         val statLine = section.lines().map { it.trim() }.firstOrNull { t ->
             t.startsWith("cpu ") || t.startsWith("cpu\t") || t == "cpu"
         } ?: section.trim()
@@ -956,17 +1076,13 @@ class ServerRepositoryImpl(
                     val deltaTotal = total - last.totalTicks
                     val deltaIdle = idle - last.idleTicks
                     if (deltaTotal > 0) {
-                        var usage = ((deltaTotal - deltaIdle).toDouble() * 100.0 / deltaTotal.toDouble()).toFloat()
-                        usage = max(0f, min(100f, usage))
-                        if (load1m < 0.01 && usage > 90f) {
-                            return 0f
-                        }
-                        return usage
+                        val usage = ((deltaTotal - deltaIdle).toDouble() * 100.0 / deltaTotal.toDouble()).toFloat()
+                        return max(0f, min(100f, usage))
                     } else {
-                        return 0f
+                        return null
                     }
                 } else {
-                    return 0f
+                    return null
                 }
             }
         }
@@ -975,15 +1091,11 @@ class ServerRepositoryImpl(
         if (idleMatch != null) {
             val idleVal = idleMatch.groupValues[1].toFloatOrNull()
             if (idleVal != null) {
-                val usage = max(0f, min(100f, 100f - idleVal))
-                if (load1m < 0.01 && usage > 90f) {
-                    return 0f
-                }
-                return usage
+                return max(0f, min(100f, 100f - idleVal))
             }
         }
 
-        return 0f
+        return null
     }
 
     fun parseCpuModelName(section: String): String {

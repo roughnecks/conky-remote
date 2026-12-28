@@ -81,18 +81,19 @@ class SystemMonitoringService : Service() {
             activeProfileId: String?,
             metricsMap: Map<String, SystemMetrics>
         ): Triple<String, String, Boolean> {
-            if (profiles.isEmpty()) {
+            val enabledProfiles = profiles.filter { it.enabled }
+            if (enabledProfiles.isEmpty()) {
                 return Triple("Conky Remote", "No active server selected", false)
             }
 
-            val serverCount = profiles.size
-            val activeProfile = profiles.firstOrNull { it.id == activeProfileId } ?: profiles.first()
+            val serverCount = enabledProfiles.size
+            val activeProfile = enabledProfiles.firstOrNull { it.id == activeProfileId } ?: enabledProfiles.first()
             val activeMetrics = metricsMap[activeProfile.id]
 
             var anyWarning = false
             val warningList = mutableListOf<String>()
 
-            profiles.forEach { profile ->
+            enabledProfiles.forEach { profile ->
                 val m = metricsMap[profile.id]
                 if (m != null && m.isConnected) {
                     val tc = profile.thresholdConfig
@@ -111,7 +112,7 @@ class SystemMonitoringService : Service() {
                 }
             }
 
-            val serverCountText = if (serverCount == 1) "1 Server Monitored" else "$serverCount Servers Monitored"
+            val serverCountText = if (serverCount == 1) "1 Enabled Server Monitored" else "$serverCount Enabled Server(s) Monitored"
             val titlePrefix = if (anyWarning) "⚠️ " else ""
             val title = "${titlePrefix}Conky Remote • $serverCountText"
 
@@ -139,7 +140,7 @@ class SystemMonitoringService : Service() {
             metrics: SystemMetrics?,
             thresholdConfig: ThresholdConfig
         ): Triple<String, String, Boolean> {
-            if (profile == null) {
+            if (profile == null || !profile.enabled) {
                 return Triple("Conky Remote", "No active server selected", false)
             }
             if (metrics == null) {
@@ -271,7 +272,7 @@ class SystemMonitoringService : Service() {
             }.collect { (profiles, activeId, metricsMap) ->
                 updateNotification(profiles, activeId, metricsMap)
 
-                profiles.forEach { profile ->
+                profiles.filter { it.enabled }.forEach { profile ->
                     val metrics = metricsMap[profile.id]
                     val alerts = alertTracker.evaluate(profile, metrics, profile.thresholdConfig)
                     alerts.forEach { alert ->

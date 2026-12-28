@@ -40,6 +40,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -122,6 +123,7 @@ fun ProfilesScreen(
                 viewModel.selectProfile(it)
                 onNavigateToDashboard()
             },
+            onToggleEnabled = { viewModel.toggleProfileEnabled(it) },
             onEdit = { editingProfile = it },
             onDelete = { profileToDelete = it },
             modifier = Modifier.padding(innerPadding)
@@ -183,7 +185,8 @@ fun ProfilesContent(
     onSelectActive: (String) -> Unit,
     onEdit: (ServerProfile) -> Unit,
     onDelete: (ServerProfile) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onToggleEnabled: (ServerProfile) -> Unit = {}
 ) {
     if (profiles.isEmpty()) {
         Box(
@@ -224,6 +227,7 @@ fun ProfilesContent(
                     profile = profile,
                     isActive = profile.id == activeProfileId,
                     onSelectActive = { onSelectActive(profile.id) },
+                    onToggleEnabled = { onToggleEnabled(profile) },
                     onEdit = { onEdit(profile) },
                     onDelete = { onDelete(profile) }
                 )
@@ -241,6 +245,7 @@ private fun ServerProfileCard(
     profile: ServerProfile,
     isActive: Boolean,
     onSelectActive: () -> Unit,
+    onToggleEnabled: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -261,7 +266,7 @@ private fun ServerProfileCard(
         Column(
             modifier = Modifier.padding(16.dp)
         ) {
-            // Header Row: Icon, Name & Active Badge
+            // Header Row: Icon, Name & Status Badges
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -289,7 +294,7 @@ private fun ServerProfileCard(
                         )
                     }
                     Spacer(modifier = Modifier.width(12.dp))
-                    // Weighted so long names/hosts are ellipsized instead of pushing the ACTIVE badge out
+                    // Weighted so long names/hosts are ellipsized instead of pushing the badges out
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = profile.name,
@@ -308,29 +313,61 @@ private fun ServerProfileCard(
                     }
                 }
 
-                if (isActive) {
-                    Spacer(modifier = Modifier.width(8.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Visual status chip: MONITORED (blue) / DISABLED (gray)
+                    val statusBg = if (profile.enabled) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.15f)
+                    }
+                    val statusColor = if (profile.enabled) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
                     Surface(
-                        color = StatusNormal.copy(alpha = 0.15f),
+                        color = statusBg,
                         shape = RoundedCornerShape(8.dp)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CheckCircle,
-                                contentDescription = "Active",
-                                tint = StatusNormal,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "ACTIVE",
+                                text = if (profile.enabled) "MONITORED" else "DISABLED",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = StatusNormal,
+                                color = statusColor,
                                 fontWeight = FontWeight.Bold
                             )
+                        }
+                    }
+
+                    if (isActive) {
+                        Surface(
+                            color = StatusNormal.copy(alpha = 0.15f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = "Active",
+                                    tint = StatusNormal,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "ACTIVE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StatusNormal,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                 }
@@ -412,7 +449,27 @@ private fun ServerProfileCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Enable/Disable Monitoring Switch Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Enable Monitoring",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Switch(
+                    checked = profile.enabled,
+                    onCheckedChange = { onToggleEnabled() }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
 
             // Actions Row
             Row(
@@ -475,18 +532,21 @@ fun ProfilesScreenPreview() {
                         name = "Production Linux Cluster",
                         host = "192.168.1.100",
                         port = 22,
-                        authType = AuthType.PASSWORD
+                        authType = AuthType.PASSWORD,
+                        enabled = true
                     ),
                     ServerProfile(
                         id = "p2",
                         name = "Raspberry Pi Home Server",
                         host = "192.168.1.150",
                         port = 22,
-                        authType = AuthType.KEY
+                        authType = AuthType.KEY,
+                        enabled = false
                     )
                 ),
                 activeProfileId = "p1",
                 onSelectActive = {},
+                onToggleEnabled = {},
                 onEdit = {},
                 onDelete = {}
             )

@@ -21,6 +21,7 @@ data class ServerProfile(
     val authType: AuthType = AuthType.PASSWORD,
     val passwordOrKey: String = "",
     val pollingIntervalSeconds: Int = 2,
-    val thresholdConfig: ThresholdConfig = ThresholdConfig()
+    val thresholdConfig: ThresholdConfig = ThresholdConfig(),
+    val enabled: Boolean = true
 )
 

@@ -163,5 +163,34 @@ class DashboardViewModelTest {
         val config2 = viewModel.thresholdConfig.first { it.cpuWarningPercent == 88f }
         assertEquals(88f, config2.cpuWarningPercent, 0.01f)
     }
+
+    @Test
+    fun testDisabledProfileEmitsNullMetrics() = runTest(testDispatcher) {
+        val disabledProfile = ServerProfile(
+            id = "disabled-server-1",
+            name = "Disabled Server",
+            host = "demo",
+            enabled = false
+        )
+        repository.addProfile(disabledProfile)
+
+        backgroundScope.launch { viewModel.profiles.collect {} }
+        backgroundScope.launch { viewModel.activeProfile.collect {} }
+        backgroundScope.launch { viewModel.systemMetrics.collect {} }
+
+        // Select enabled demo profile first to populate metrics
+        viewModel.selectProfile("demo-linux-1")
+        val metricsBefore = viewModel.systemMetrics.first { it != null }
+        assertNotNull("Enabled profile should have metrics", metricsBefore)
+
+        // Now select disabled profile
+        viewModel.selectProfile("disabled-server-1")
+
+        // systemMetrics should become null for disabled profile (no stale metrics)
+        val metricsAfter = viewModel.systemMetrics.first { it == null }
+        assertNull("Disabled profile should emit null metrics (no stale metrics)", metricsAfter)
+        assertEquals("disabled-server-1", viewModel.activeProfile.value?.id)
+        assertFalse(viewModel.activeProfile.value?.enabled == true)
+    }
 }
 

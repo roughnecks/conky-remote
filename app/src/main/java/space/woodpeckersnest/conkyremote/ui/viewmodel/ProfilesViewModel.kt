@@ -42,6 +42,12 @@ class ProfilesViewModel(
         }
     }
 
+    fun toggleProfileEnabled(profile: ServerProfile, enabled: Boolean = !profile.enabled) {
+        viewModelScope.launch {
+            repository.updateProfile(profile.copy(enabled = enabled))
+        }
+    }
+
     fun deleteProfile(id: String) {
         viewModelScope.launch {
             repository.deleteProfile(id)
