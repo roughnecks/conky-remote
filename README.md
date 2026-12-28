@@ -13,6 +13,7 @@ ConkyRemote is a Material 3 Android application for real-time monitoring of remo
 - [Features](#features)
 - [Server Requirements](#server-requirements)
 - [Building from Source](#building-from-source)
+- [Donate](#donate)
 - [License](#license)
 
 ## Features
@@ -95,6 +96,14 @@ Output: `app/build/outputs/apk/release/app-release-unsigned.apk`
 ```bash
 ./gradlew testDebugUnitTest
 ```
+
+## Donate
+
+Every donation is greatly appreciated.
+
+- [LiberaPay](https://liberapay.com/roughnecks/)
+- [Ko-Fi](https://ko-fi.com/roughnecks)
+- [Paypal](https://www.paypal.me/simcana)
 
 ## License
 
