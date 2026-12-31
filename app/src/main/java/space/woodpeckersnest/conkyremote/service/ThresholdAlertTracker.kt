@@ -11,13 +11,16 @@ import kotlin.math.roundToInt
 enum class MetricType {
     CPU,
     RAM,
-    DISK
+    DISK,
+    DISCONNECTION
 }
 
 data class AlertTrigger(
     val type: MetricType,
     val title: String,
-    val message: String
+    val message: String,
+    val logMessage: String = "",
+    val logDetails: String = ""
 )
 
 class ThresholdAlertTracker {
@@ -27,7 +30,9 @@ class ThresholdAlertTracker {
         var diskConsecutiveCount: Int = 0,
         var isCpuAlertActive: Boolean = false,
         var isRamAlertActive: Boolean = false,
-        var isDiskAlertActive: Boolean = false
+        var isDiskAlertActive: Boolean = false,
+        var lastIsConnected: Boolean? = null,
+        var isDisconnectedAlertActive: Boolean = false
     )
 
     private val profileStates = ConcurrentHashMap<String, ProfileTrackerState>()
@@ -49,6 +54,9 @@ class ThresholdAlertTracker {
 
     fun isDiskAlertActive(profileId: String): Boolean =
         profileStates[profileId]?.isDiskAlertActive ?: false
+
+    fun isDisconnectedAlertActive(profileId: String): Boolean =
+        profileStates[profileId]?.isDisconnectedAlertActive ?: false
 
     val cpuConsecutiveCount: Int
         get() = profileStates.values.firstOrNull()?.cpuConsecutiveCount ?: 0
@@ -156,6 +164,33 @@ class ThresholdAlertTracker {
             state.isDiskAlertActive = false
         }
 
+        // Disconnection & Connection Failure Tracking logic
+        val isConnected = metrics.isConnected
+        val isConnecting = metrics.connectionState == space.woodpeckersnest.conkyremote.data.model.ConnectionState.CONNECTING && metrics.errorMessage == null
+
+        if (!isConnecting) {
+            val isInitialFailure = state.lastIsConnected == null && !isConnected
+            val isConnectionDrop = state.lastIsConnected == true && !isConnected
+
+            if ((isInitialFailure || isConnectionDrop) && !state.isDisconnectedAlertActive) {
+                state.isDisconnectedAlertActive = true
+                state.lastIsConnected = false
+                val errorMsg = metrics.errorMessage ?: "Connection failed"
+                alerts.add(
+                    AlertTrigger(
+                        type = MetricType.DISCONNECTION,
+                        title = formatDisconnectionTitle(serverName),
+                        message = formatDisconnectionMessage(serverName, profile.host),
+                        logMessage = formatDisconnectionLogMessage(serverName),
+                        logDetails = formatDisconnectionLogDetails(profile.host, errorMsg)
+                    )
+                )
+            } else if (isConnected) {
+                state.isDisconnectedAlertActive = false
+                state.lastIsConnected = true
+            }
+        }
+
         return alerts
     }
 
@@ -186,6 +221,22 @@ class ThresholdAlertTracker {
             val usedStr = formatGb(diskUsedGb)
             val totalStr = formatGb(diskTotalGb)
             return "Disk usage exceeded warning threshold: ${diskPercent.roundToInt()}% ($usedStr/$totalStr GB)"
+        }
+
+        fun formatDisconnectionTitle(serverName: String): String {
+            return "⚠️ Server Disconnected • $serverName"
+        }
+
+        fun formatDisconnectionMessage(serverName: String, host: String): String {
+            return "SSH connection to $serverName ($host) was lost or failed."
+        }
+
+        fun formatDisconnectionLogMessage(serverName: String): String {
+            return "SSH connection lost: $serverName"
+        }
+
+        fun formatDisconnectionLogDetails(host: String, errorMessage: String): String {
+            return "Host: $host • Error: $errorMessage"
         }
     }
 }

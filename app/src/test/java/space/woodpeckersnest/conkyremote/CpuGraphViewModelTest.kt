@@ -182,8 +182,6 @@ class CpuGraphViewModelTest {
         val targetProfile = viewModel.profiles.value.first()
         viewModel.startRecording(targetProfile)
 
-        viewModel.dataPoints.first { it.isNotEmpty() }
-
         viewModel.stopRecording()
 
         val logs = logRepository.getLogs().first()

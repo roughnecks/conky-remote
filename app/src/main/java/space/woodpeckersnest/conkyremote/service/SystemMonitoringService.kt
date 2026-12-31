@@ -309,12 +309,21 @@ class SystemMonitoringService : Service() {
 
         notificationManager.notify(notificationId, notification)
 
-        logRepository.logAsync(
-            LogLevel.WARNING,
-            LogCategory.ALERT,
-            "Threshold alert: ${alert.title}",
-            alert.message
-        )
+        if (alert.type == MetricType.DISCONNECTION) {
+            logRepository.logAsync(
+                LogLevel.ERROR,
+                LogCategory.SSH,
+                alert.logMessage,
+                alert.logDetails
+            )
+        } else {
+            logRepository.logAsync(
+                LogLevel.WARNING,
+                LogCategory.ALERT,
+                "Threshold alert: ${alert.title}",
+                alert.message
+            )
+        }
     }
 
     private fun getAlertNotificationId(alertType: MetricType, profileId: String): Int {
@@ -322,6 +331,7 @@ class SystemMonitoringService : Service() {
             MetricType.CPU -> 20000
             MetricType.RAM -> 30000
             MetricType.DISK -> 40000
+            MetricType.DISCONNECTION -> 50000
         }
         return base + (profileId.hashCode() and 0x1FFF)
     }

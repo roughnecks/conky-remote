@@ -358,4 +358,61 @@ class SystemMonitoringServiceTest {
         val diskMsg = ThresholdAlertTracker.formatDiskAlertText(82.0f, 82.0, 100.0)
         assertEquals("Disk usage exceeded warning threshold: 82% (82/100 GB)", diskMsg)
     }
+
+    @Test
+    fun testDisconnectionInitialFailureAndDrop() {
+        val tracker = ThresholdAlertTracker()
+        val profile = ServerProfile(id = "server-1", name = "Prod Server", host = "10.0.0.1")
+        val thresholdConfig = ThresholdConfig()
+
+        val connectingMetrics = SystemMetrics(connectionState = space.woodpeckersnest.conkyremote.data.model.ConnectionState.CONNECTING)
+        val errorMetrics = SystemMetrics(connectionState = space.woodpeckersnest.conkyremote.data.model.ConnectionState.ERROR, errorMessage = "Connection timed out")
+        val connectedMetrics = SystemMetrics(connectionState = space.woodpeckersnest.conkyremote.data.model.ConnectionState.CONNECTED, errorMessage = null)
+
+        // 1. Initial connecting -> no alert
+        val alertsConnecting = tracker.evaluate(profile, connectingMetrics, thresholdConfig)
+        assertTrue(alertsConnecting.isEmpty())
+        assertFalse(tracker.isDisconnectedAlertActive("server-1"))
+
+        // 2. Initial connection failure -> triggers disconnection alert
+        val alertsInitialError = tracker.evaluate(profile, errorMetrics, thresholdConfig)
+        assertEquals(1, alertsInitialError.size)
+        assertTrue(tracker.isDisconnectedAlertActive("server-1"))
+        val alert = alertsInitialError[0]
+        assertEquals(MetricType.DISCONNECTION, alert.type)
+        assertEquals("⚠️ Server Disconnected • Prod Server", alert.title)
+        assertEquals("SSH connection to Prod Server (10.0.0.1) was lost or failed.", alert.message)
+        assertEquals("SSH connection lost: Prod Server", alert.logMessage)
+        assertEquals("Host: 10.0.0.1 • Error: Connection timed out", alert.logDetails)
+
+        // 3. Anti-spam check: remains error -> no duplicate alert
+        val alertsAntiSpam = tracker.evaluate(profile, errorMetrics, thresholdConfig)
+        assertTrue(alertsAntiSpam.isEmpty())
+        assertTrue(tracker.isDisconnectedAlertActive("server-1"))
+
+        // 4. Server successfully reconnects -> resets state
+        val alertsReconnect = tracker.evaluate(profile, connectedMetrics, thresholdConfig)
+        assertTrue(alertsReconnect.isEmpty())
+        assertFalse(tracker.isDisconnectedAlertActive("server-1"))
+
+        // 5. Subsequent connection drop -> triggers new disconnection alert
+        val alertsDrop = tracker.evaluate(profile, errorMetrics, thresholdConfig)
+        assertEquals(1, alertsDrop.size)
+        assertTrue(tracker.isDisconnectedAlertActive("server-1"))
+    }
+
+    @Test
+    fun testDisconnectionFormattingHelpers() {
+        val title = ThresholdAlertTracker.formatDisconnectionTitle("Prod Server")
+        assertEquals("⚠️ Server Disconnected • Prod Server", title)
+
+        val msg = ThresholdAlertTracker.formatDisconnectionMessage("Prod Server", "10.0.0.1")
+        assertEquals("SSH connection to Prod Server (10.0.0.1) was lost or failed.", msg)
+
+        val logMsg = ThresholdAlertTracker.formatDisconnectionLogMessage("Prod Server")
+        assertEquals("SSH connection lost: Prod Server", logMsg)
+
+        val logDetails = ThresholdAlertTracker.formatDisconnectionLogDetails("10.0.0.1", "Connection refused")
+        assertEquals("Host: 10.0.0.1 • Error: Connection refused", logDetails)
+    }
 }
